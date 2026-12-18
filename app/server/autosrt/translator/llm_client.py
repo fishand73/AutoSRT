@@ -8,7 +8,7 @@ import random
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Callable, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -25,6 +25,57 @@ THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
 
 class LlmClientError(RuntimeError):
     """Raised when LLM API call fails after retries."""
+
+
+class LlmRateLimitError(LlmClientError):
+    """Raised on HTTP 429 / provider concurrency or QPS rate-limit errors."""
+
+    def __init__(self, message: str, retry_after_s: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+def build_disable_thinking_patch(base_url: str, model: str) -> dict[str, Any]:
+    """Return provider-appropriate request parameters to disable slow reasoning mode during translation."""
+    base = (base_url or "").lower()
+    m = (model or "").strip().lower()
+    if "bigmodel.cn" in base or m.startswith(("glm-4.5", "glm-4.6", "glm-4.7", "glm-z")):
+        return {"thinking": {"type": "disabled"}}
+    if (
+        "qwen3" in m
+        or "qwen-3" in m
+        or "siliconflow.cn" in base
+        or "modelscope.cn" in base
+        or "dashscope.aliyuncs.com" in base
+    ):
+        return {"enable_thinking": False}
+    return {}
+
+
+def _parse_retry_after(header_val: str | None) -> float | None:
+    if not header_val:
+        return None
+    try:
+        val = float(header_val.strip())
+        if val > 0:
+            return min(120.0, val)
+    except ValueError:
+        pass
+    return None
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    if isinstance(exc, LlmRateLimitError):
+        return True
+    msg = str(exc).lower()
+    return (
+        "429" in msg
+        or '"1302"' in msg
+        or "code\":\"1302" in msg
+        or "rate limit" in msg
+        or "resource_exhausted" in msg
+        or "速率限制" in msg
+    )
 
 
 @dataclass
@@ -79,6 +130,19 @@ class LlmClient:
     def __init__(self, llm_cfg: LlmConfig, network_cfg: NetworkConfig | None = None) -> None:
         self.cfg = llm_cfg
         self.network_cfg = network_cfg or NetworkConfig()
+        self._rate_limit_until: float = 0.0
+
+    def _extend_cooldown(self, wait_s: float) -> None:
+        deadline = time.monotonic() + max(0.0, wait_s)
+        if deadline > self._rate_limit_until:
+            self._rate_limit_until = deadline
+
+    async def _wait_for_cooldown(self) -> None:
+        while True:
+            remaining = self._rate_limit_until - time.monotonic()
+            if remaining <= 0.05:
+                return
+            await asyncio.sleep(min(remaining, 5.0))
 
     def _validate_ready(self) -> None:
         if not self.cfg.api_key.strip():
@@ -95,14 +159,20 @@ class LlmClient:
         user_prompt: str,
         schema_model: type[T],
         temperature: float | None = None,
+        log_cb: Callable[[str, str, str], None] | None = None,
+        log_stage: str = "translating",
     ) -> tuple[T, LlmResponse]:
-        """Call configured LLM with structured JSON output and automatic retries."""
+        """Call configured LLM with structured JSON output and rate-limit-aware retries."""
         self._validate_ready()
         temp = self.cfg.temperature if temperature is None else temperature
-        attempts = max(1, int(self.cfg.max_retries) + 1)
+        base_attempts = max(1, int(self.cfg.max_retries) + 1)
+        rate_limit_max_attempts = max(base_attempts, 6)
         last_exc: Exception | None = None
+        attempt = 0
 
-        for attempt in range(attempts):
+        while True:
+            await self._wait_for_cooldown()
+            attempt += 1
             try:
                 if self.cfg.provider == "gemini":
                     resp = await self._call_gemini(
@@ -127,12 +197,35 @@ class LlmClient:
                 raise
             except Exception as exc:
                 last_exc = exc
-                if attempt + 1 >= attempts:
+                is_rl = _is_rate_limit_error(exc)
+                is_timeout = isinstance(exc, (httpx.TimeoutException, TimeoutError)) or "timed out" in str(exc).lower()
+                max_for_this = rate_limit_max_attempts if is_rl else base_attempts
+                if attempt >= max_for_this:
                     break
-                backoff = min(20.0, (1.8**attempt) + random.uniform(0.2, 0.9))
+
+                if is_rl:
+                    retry_after = exc.retry_after_s if isinstance(exc, LlmRateLimitError) else None
+                    # Progressive cooldown for 429 / Zhipu 1302 (10s, 20s, 35s, 50s, 65s)
+                    default_wait = min(65.0, 10.0 * (1.65 ** (attempt - 1)))
+                    backoff = (retry_after if retry_after is not None else default_wait) + random.uniform(0.5, 2.5)
+                    self._extend_cooldown(backoff)
+                elif is_timeout:
+                    # Wait long enough for upstream server to release previous in-flight slot
+                    backoff = min(30.0, 6.0 * attempt) + random.uniform(0.5, 2.0)
+                    self._extend_cooldown(backoff)
+                else:
+                    backoff = min(20.0, (1.8 ** (attempt - 1)) + random.uniform(0.3, 1.0))
+
+                if log_cb:
+                    err_brief = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                    log_cb(
+                        "WARN",
+                        log_stage,
+                        f"第 {attempt}/{max_for_this} 次请求异常（{err_brief[:180]}），冷却 {backoff:.1f}s 后重试...",
+                    )
                 await asyncio.sleep(backoff)
 
-        raise LlmClientError(f"LLM 请求在 {attempts} 次尝试后失败: {last_exc}") from last_exc
+        raise LlmClientError(f"LLM 请求在 {attempt} 次尝试后失败: {last_exc}") from last_exc
 
     async def _call_gemini(
         self,
@@ -232,6 +325,11 @@ class LlmClient:
             ],
             "response_format": {"type": "json_object"},
         }
+        thinking_patch = (
+            build_disable_thinking_patch(base, model) if self.cfg.disable_thinking else {}
+        )
+        if thinking_patch:
+            payload.update(thinking_patch)
 
         proxy = self.network_cfg.http_proxy.strip() or None
         t0 = time.perf_counter()
@@ -245,10 +343,31 @@ class LlmClient:
             proxy=proxy,
         ) as client:
             resp = await client.post(url, headers=headers, json=payload)
-            # Some third-party gateways or local models reject response_format={"type": "json_object"}
-            if resp.status_code == 400 and "response_format" in resp.text.lower():
-                payload.pop("response_format", None)
+            # Graceful 400 fallback for optional fields (thinking / response_format)
+            for _ in range(2):
+                if resp.status_code != 400:
+                    break
+                body_low = resp.text.lower()
+                changed = False
+                if ("thinking" in payload or "enable_thinking" in payload) and any(
+                    tok in body_low for tok in ("thinking", "enable_thinking", "extra", "unknown", "unsupported", "invalid")
+                ):
+                    payload.pop("thinking", None)
+                    payload.pop("enable_thinking", None)
+                    changed = True
+                if "response_format" in payload and "response_format" in body_low:
+                    payload.pop("response_format", None)
+                    changed = True
+                if not changed:
+                    break
                 resp = await client.post(url, headers=headers, json=payload)
+
+            if resp.status_code == 429 or '"1302"' in resp.text:
+                retry_after = _parse_retry_after(resp.headers.get("retry-after"))
+                raise LlmRateLimitError(
+                    f"HTTP {resp.status_code}: {resp.text[:400]}",
+                    retry_after_s=retry_after,
+                )
 
             if resp.status_code >= 400:
                 raise LlmClientError(f"HTTP {resp.status_code}: {resp.text[:400]}")

@@ -5,7 +5,14 @@ import pytest
 
 from autosrt.config import AppConfig
 from autosrt.media.srt import SubtitleCue
-from autosrt.translator.llm_client import LlmResponse, extract_json_text, normalize_gemini_model
+from autosrt.translator.llm_client import (
+    LlmClient,
+    LlmRateLimitError,
+    LlmResponse,
+    build_disable_thinking_patch,
+    extract_json_text,
+    normalize_gemini_model,
+)
 from autosrt.translator.pipeline import TwoPassTranslator
 from autosrt.translator.schemas import ChunkTranslationResult, GlossaryEntry, GlossaryResult, TranslatedLine
 
@@ -18,7 +25,17 @@ class FakeLlmClient:
         self.drop_id_once = drop_id_once
         self._dropped = False
 
-    async def complete_json(self, *, model, system_prompt, user_prompt, schema_model, temperature=None):
+    async def complete_json(
+        self,
+        *,
+        model,
+        system_prompt,
+        user_prompt,
+        schema_model,
+        temperature=None,
+        log_cb=None,
+        log_stage="translating",
+    ):
         self.calls.append({"model": model, "system": system_prompt, "user": user_prompt, "schema": schema_model.__name__})
 
         if schema_model is GlossaryResult:
@@ -59,6 +76,51 @@ def test_normalize_gemini_and_json_extract():
         extract_json_text('<think>draft {"wrong": 1}</think>\n```json\n{"ok": true}\n```')
         == '{"ok": true}'
     )
+    assert build_disable_thinking_patch("https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash") == {
+        "thinking": {"type": "disabled"}
+    }
+    assert build_disable_thinking_patch("https://api-inference.modelscope.cn/v1", "Qwen/Qwen3.5-27B") == {
+        "enable_thinking": False
+    }
+    assert build_disable_thinking_patch("https://api.deepseek.com/v1", "deepseek-flash") == {}
+
+
+@pytest.mark.asyncio
+async def test_llm_client_rate_limit_retry_and_log():
+    cfg = AppConfig()
+    cfg.llm.provider = "openai_compatible"
+    cfg.llm.base_url = "https://open.bigmodel.cn/api/paas/v4"
+    cfg.llm.api_key = "test-key"
+    client = LlmClient(cfg.llm, cfg.network)
+
+    calls = 0
+
+    async def fake_call(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise LlmRateLimitError('HTTP 429: {"error":{"code":"1302"}}', retry_after_s=0.05)
+        return LlmResponse(
+            raw_text='{"translations":[{"id":1,"text":"你好"}]}',
+            prompt_tokens=10,
+            completion_tokens=5,
+            model="glm-4.7-flash",
+            latency_ms=12,
+        )
+
+    client._call_openai_compatible = fake_call  # type: ignore[method-assign]
+    logs: list[tuple[str, str, str]] = []
+    parsed, resp = await client.complete_json(
+        model="glm-4.7-flash",
+        system_prompt="sys",
+        user_prompt="usr",
+        schema_model=ChunkTranslationResult,
+        log_cb=lambda lv, st, msg: logs.append((lv, st, msg)),
+        log_stage="glossary",
+    )
+    assert calls == 2
+    assert parsed.translations[0].text == "你好"
+    assert len(logs) == 1 and "1302" in logs[0][2]
 
 
 @pytest.mark.asyncio

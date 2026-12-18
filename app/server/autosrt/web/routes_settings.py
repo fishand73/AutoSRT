@@ -26,6 +26,7 @@ class LlmTestRequest(BaseModel):
     base_url: str | None = None
     translate_model: str | None = None
     request_timeout_s: int | None = None
+    disable_thinking: bool | None = None
 
 
 @router.get("/settings")
@@ -68,6 +69,8 @@ async def test_llm_connection(request: Request, body: LlmTestRequest) -> dict[st
         merged_llm["translate_model"] = body.translate_model
     if body.request_timeout_s:
         merged_llm["request_timeout_s"] = body.request_timeout_s
+    if body.disable_thinking is not None:
+        merged_llm["disable_thinking"] = body.disable_thinking
 
     test_cfg = LlmConfig.model_validate(merged_llm)
     client = LlmClient(test_cfg, cfg.network)

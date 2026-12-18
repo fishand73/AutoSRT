@@ -27,8 +27,9 @@ const LLM_PRESETS = {
     glossary_model: 'glm-4.7-flash',
     translate_model: 'glm-4.7-flash',
     chunk_size: 50,
-    max_concurrency: 2,
-    request_timeout_s: 180,
+    max_concurrency: 1,
+    request_timeout_s: 120,
+    disable_thinking: true,
   },
   glm_flash: {
     label: '智谱 GLM-5.3-Flash（低价高配）',
@@ -139,6 +140,10 @@ export function renderSettings(container, actions) {
       if (p.chunk_size != null) form.querySelector('[name="llm.chunk_size"]').value = p.chunk_size;
       if (p.max_concurrency != null) form.querySelector('[name="llm.max_concurrency"]').value = p.max_concurrency;
       if (p.request_timeout_s != null) form.querySelector('[name="llm.request_timeout_s"]').value = p.request_timeout_s;
+      if (p.disable_thinking != null) {
+        const dtEl = form.querySelector('[name="llm.disable_thinking"]');
+        if (dtEl) dtEl.checked = Boolean(p.disable_thinking);
+      }
       toast(`已填充「${p.label || btn.textContent.trim()}」预设，请填入 API Key 后测试并保存`, 'info');
     });
   });
@@ -151,6 +156,7 @@ export function renderSettings(container, actions) {
       base_url: form.querySelector('[name="llm.base_url"]')?.value,
       translate_model: form.querySelector('[name="llm.translate_model"]')?.value,
       request_timeout_s: Number(form.querySelector('[name="llm.request_timeout_s"]')?.value || 120),
+      disable_thinking: Boolean(form.querySelector('[name="llm.disable_thinking"]')?.checked),
     };
     actions.testLlm(payload);
   });
@@ -343,7 +349,7 @@ function renderLlmTab(cfg) {
         <div class="form-field">
           <label>Pass 2 并发 API 请求数</label>
           <input type="number" name="llm.max_concurrency" min="1" max="16" value="${l.max_concurrency}" />
-          <span class="form-hint">API 免费层建议 2~3，付费层可设 4~8 极速翻完全片</span>
+          <span class="form-hint">智谱免费 glm-4.7-flash 限 1 并发请设为 1；魔搭/Gemini 免费层建议 1~2；付费层可设 4~8</span>
         </div>
         <div class="form-field">
           <label>温度 (Temperature) & 超时 (秒)</label>
@@ -356,6 +362,16 @@ function renderLlmTab(cfg) {
         <div class="form-field full">
           <label>自定义附加翻译要求（可选）</label>
           <textarea name="llm.custom_prompt" placeholder="例如：脏话适度口语化；保留英文专业缩写如 API、GPU；不使用网络烂梗...">${esc(l.custom_prompt)}</textarea>
+        </div>
+
+        <div class="form-field full">
+          <div class="switch-row">
+            <div>
+              <strong>翻译时关闭模型深度思考模式（强烈推荐）</strong>
+              <div class="small muted">自动向 GLM-4.7-Flash / Qwen3.5 等混合推理模型关闭思考输出，提速数倍并防止 180s 超时与 429 连锁限流</div>
+            </div>
+            <input type="checkbox" name="llm.disable_thinking" ${l.disable_thinking !== false ? 'checked' : ''} />
+          </div>
         </div>
 
         <div class="form-field full">
@@ -600,6 +616,7 @@ function collectTabPatch(tab, form) {
         temperature: num('llm.temperature', 0.25),
         request_timeout_s: num('llm.request_timeout_s', 120),
         custom_prompt: val('llm.custom_prompt'),
+        disable_thinking: chk('llm.disable_thinking'),
         skip_translation_if_source_is_zh: chk('llm.skip_translation_if_source_is_zh'),
       },
     };

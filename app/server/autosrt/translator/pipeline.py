@@ -103,6 +103,8 @@ class TwoPassTranslator:
                 user_prompt=usr_p1,
                 schema_model=GlossaryResult,
                 temperature=min(0.25, self.cfg.llm.temperature),
+                log_cb=log_cb,
+                log_stage="glossary",
             )
             total_prompt_tokens += resp1.prompt_tokens
             total_completion_tokens += resp1.completion_tokens
@@ -175,6 +177,8 @@ class TwoPassTranslator:
                     user_prompt=usr_p2,
                     schema_model=ChunkTranslationResult,
                     temperature=self.cfg.llm.temperature,
+                    log_cb=log_cb,
+                    log_stage="translating",
                 )
 
                 expected_ids = {c.index for c in target_cues}
@@ -210,6 +214,8 @@ class TwoPassTranslator:
                             user_prompt=usr_rep,
                             schema_model=ChunkTranslationResult,
                             temperature=0.1,
+                            log_cb=log_cb,
+                            log_stage="translating",
                         )
                         p_tok += rep_resp.prompt_tokens
                         c_tok += rep_resp.completion_tokens

@@ -142,6 +142,7 @@ class LlmConfig(BaseModel):
     temperature: float = Field(default=0.25, ge=0.0, le=1.5)
     request_timeout_s: int = Field(default=120, ge=15, le=600)
     max_retries: int = Field(default=3, ge=0, le=8)
+    disable_thinking: bool = True
     skip_translation_if_source_is_zh: bool = True
 
 
