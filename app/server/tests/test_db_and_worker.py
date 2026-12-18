@@ -50,7 +50,11 @@ def test_fastapi_endpoints_smoke(tmp_path: Path, monkeypatch):
         assert client.get("/app/autosrt/static/css/fnos.css").status_code == 200
         status_resp = client.get("/api/system/status")
         assert status_resp.status_code == 200
-        assert "hardware" in status_resp.json()
+        status_json = status_resp.json()
+        assert "hardware" in status_json
+        assert "active_task_ids" in status_json["worker"]
+        assert status_json["worker"]["asr_concurrency"] == 1
+        assert status_json["worker"]["llm_task_concurrency"] == 2
 
         cfg_resp = client.get("/api/settings")
         assert cfg_resp.status_code == 200

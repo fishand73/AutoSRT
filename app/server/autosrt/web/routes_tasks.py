@@ -178,7 +178,8 @@ async def retry_task(request: Request, task_id: str, body: RetryRequest) -> dict
 @router.delete("/{task_id}")
 async def delete_task(request: Request, task_id: str) -> dict[str, Any]:
     svc = _get_services(request)
-    if svc.worker.get_status().get("current_task_id") == task_id:
+    status = svc.worker.get_status()
+    if task_id in (status.get("active_task_ids") or []) or status.get("current_task_id") == task_id:
         svc.worker.cancel_task(task_id)
     ok = svc.db.delete_task(task_id)
     if not ok:

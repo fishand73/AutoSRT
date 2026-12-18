@@ -8,6 +8,7 @@ from .llm_client import (
     LlmRateLimitError,
     LlmResponse,
     MultiProviderLlmRouter,
+    SharedProviderPool,
 )
 from .pipeline import TranslationOutcome, TwoPassTranslator
 from .schemas import ChunkTranslationResult, GlossaryEntry, GlossaryResult, TranslatedLine
@@ -23,6 +24,7 @@ __all__ = [
     "LlmRateLimitError",
     "LlmResponse",
     "MultiProviderLlmRouter",
+    "SharedProviderPool",
     "TranslatedLine",
     "TranslationOutcome",
     "TwoPassTranslator",

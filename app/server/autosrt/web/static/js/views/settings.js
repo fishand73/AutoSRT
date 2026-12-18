@@ -927,6 +927,21 @@ function renderScheduleTab(cfg) {
         </div>
       </div>
       <div class="form-field">
+        <label>本地 ASR 并发任务数（N100 强烈建议 1）</label>
+        <input type="number" name="schedule.asr_concurrency" min="1" max="2" value="${s.asr_concurrency ?? 1}" />
+        <span class="form-hint">ASR 占用 ~1GB 内存与多核 CPU，识别完自动释放通道供下一部视频使用</span>
+      </div>
+      <div class="form-field">
+        <label>云端 AI 翻译并行任务数（默认 2）</label>
+        <input type="number" name="schedule.llm_task_concurrency" min="1" max="6" value="${s.llm_task_concurrency ?? 2}" />
+        <span class="form-hint">几乎不占 NAS CPU！可与下一部视频的本地 ASR 重叠执行，多片共享各 Provider 并发上限防 429</span>
+      </div>
+      <div class="form-field">
+        <label>ffmpeg 预抽音并发数（默认 1）</label>
+        <input type="number" name="schedule.extract_concurrency" min="1" max="2" value="${s.extract_concurrency ?? 1}" />
+        <span class="form-hint">可在当前视频 ASR 识别期间提前抽取下一部视频音频，无缝衔接零空转</span>
+      </div>
+      <div class="form-field">
         <label>Linux 进程 Nice 低优先级 (0~19)</label>
         <input type="number" name="schedule.nice_level" min="0" max="19" value="${s.nice_level}" />
         <span class="form-hint">设为 10~15 可避免后台转写影响飞牛影视 4K 播放或 SMB 传输</span>
@@ -1041,6 +1056,9 @@ function collectTabPatch(tab, form, draft) {
       quiet_hours_start: val('schedule.quiet_hours_start').trim() || '01:00',
       quiet_hours_end: val('schedule.quiet_hours_end').trim() || '07:00',
       nice_level: num('schedule.nice_level', 10),
+      extract_concurrency: num('schedule.extract_concurrency', 1),
+      asr_concurrency: num('schedule.asr_concurrency', 1),
+      llm_task_concurrency: num('schedule.llm_task_concurrency', 2),
     },
     network: {
       use_cn_mirror: chk('network.use_cn_mirror'),

@@ -491,11 +491,45 @@ class LlmClient:
         }
 
 
+class SharedProviderPool:
+    """
+    Process-wide per-provider concurrency & rate-limit coordinator shared across concurrent translation tasks.
+    Ensures 2+ concurrent video translation tasks NEVER exceed a provider's configured max_concurrency
+    (e.g. Zhipu free glm-4.7-flash max_concurrency=1).
+    """
+
+    def __init__(self) -> None:
+        self._sems: dict[str, tuple[int, asyncio.AbstractEventLoop, asyncio.Semaphore]] = {}
+        self._cooldown_until: dict[str, float] = {}
+
+    def semaphore_for(self, profile: LlmProviderProfile) -> asyncio.Semaphore:
+        limit = max(1, min(16, int(profile.max_concurrency)))
+        loop = asyncio.get_running_loop()
+        cached = self._sems.get(profile.id)
+        if cached is not None and cached[0] == limit and cached[1] is loop:
+            return cached[2]
+        sem = asyncio.Semaphore(limit)
+        self._sems[profile.id] = (limit, loop, sem)
+        return sem
+
+    def extend_cooldown(self, provider_id: str, wait_s: float) -> None:
+        deadline = time.monotonic() + max(0.0, wait_s)
+        if deadline > self._cooldown_until.get(provider_id, 0.0):
+            self._cooldown_until[provider_id] = deadline
+
+    async def wait_cooldown(self, provider_id: str) -> None:
+        while True:
+            remaining = self._cooldown_until.get(provider_id, 0.0) - time.monotonic()
+            if remaining <= 0.05:
+                return
+            await asyncio.sleep(min(remaining, 5.0))
+
+
 class MultiProviderLlmRouter:
     """
     Routes structured-JSON LLM calls across multiple configured LlmProviderProfile entries with:
       - Separate Pass 1 / Pass 2 candidate resolution
-      - Independent per-provider LlmClient instances & cooldown timers
+      - Independent per-provider LlmClient instances & optional cross-task SharedProviderPool gate
       - Fast automatic failover on HTTP 429/1302 rate-limit, 1301 content moderation, 401/402/403 quota errors, or timeout
     """
 
@@ -505,10 +539,12 @@ class MultiProviderLlmRouter:
         network_cfg: NetworkConfig | None = None,
         *,
         client_factory: Callable[[LlmProviderProfile], LlmClient] | None = None,
+        provider_pool: SharedProviderPool | None = None,
     ) -> None:
         self.cfg = llm_cfg
         self.network_cfg = network_cfg or NetworkConfig()
         self._client_factory = client_factory
+        self._provider_pool = provider_pool
         self._clients: dict[str, LlmClient] = {}
         self._deprioritized_ids: set[str] = set()
 
@@ -560,22 +596,39 @@ class MultiProviderLlmRouter:
             model = self.resolve_model(profile, stage)
             client = self._get_client(profile)
             try:
-                parsed, resp = await client.complete_json(
-                    model=model,
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    schema_model=schema_model,
-                    temperature=temperature,
-                    log_cb=log_cb,
-                    log_stage=log_stage,
-                    has_fallback=has_next,
-                )
+                if self._provider_pool is not None:
+                    await self._provider_pool.wait_cooldown(profile.id)
+                    sem = self._provider_pool.semaphore_for(profile)
+                    async with sem:
+                        parsed, resp = await client.complete_json(
+                            model=model,
+                            system_prompt=system_prompt,
+                            user_prompt=user_prompt,
+                            schema_model=schema_model,
+                            temperature=temperature,
+                            log_cb=log_cb,
+                            log_stage=log_stage,
+                            has_fallback=has_next,
+                        )
+                else:
+                    parsed, resp = await client.complete_json(
+                        model=model,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        schema_model=schema_model,
+                        temperature=temperature,
+                        log_cb=log_cb,
+                        log_stage=log_stage,
+                        has_fallback=has_next,
+                    )
                 return parsed, resp, profile
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 if _is_auth_or_quota_error(exc):
                     self._deprioritized_ids.add(profile.id)
+                if _is_rate_limit_error(exc) and self._provider_pool is not None:
+                    self._provider_pool.extend_cooldown(profile.id, 12.0)
                 brief = str(exc)[:180]
                 errors.append(f"[{profile.name}/{model}] {brief}")
                 if has_next:

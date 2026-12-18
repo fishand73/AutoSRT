@@ -21,8 +21,19 @@ export function renderDashboard(container, actions) {
   const hw = sys.hardware || {};
   const deps = sys.dependencies || {};
   const cfg = store.settings;
-  const activeTask = store.tasks.find((t) => isRunningStatus(t.status)) || null;
+  const activeTasks = store.tasks.filter((t) => isRunningStatus(t.status));
   const recentTasks = store.tasks.slice(0, 6);
+  const workerInfo = sys.worker || {};
+
+  function laneBadge(status) {
+    if (status === 'probing' || status === 'extracting') {
+      return '<span class="pill pill-amber">预抽音通道</span>';
+    }
+    if (status === 'transcribing') {
+      return '<span class="pill pill-blue-soft">本地 ASR 通道</span>';
+    }
+    return '<span class="pill pill-green">云端翻译通道</span>';
+  }
 
   const alerts = [];
   if (!deps.ffmpeg?.ok || !deps.ffprobe?.ok) {
@@ -50,8 +61,6 @@ export function renderDashboard(container, actions) {
     });
   }
 
-  const stepIndex = activeTask ? PIPELINE_STEPS.findIndex((s) => s.key === activeTask.status) : -1;
-
   container.innerHTML = `
     <div class="stack">
       ${alerts
@@ -65,33 +74,38 @@ export function renderDashboard(container, actions) {
         .join('')}
 
       ${
-        activeTask
-          ? `
-          <section class="pipeline-hero">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-              <div style="min-width:0;flex:1">
-                <div style="display:flex;align-items:center;gap:8px">
-                  <span class="pill pill-blue-soft">正在处理</span>
-                  <strong class="truncate" style="font-size:15px">${esc(activeTask.file_name)}</strong>
-                </div>
-                <div class="small muted" style="margin-top:4px">${esc(activeTask.stage_label || '')}</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:10px">
-                <span class="mono" style="font-weight:700;font-size:15px">${Math.round(activeTask.progress || 0)}%</span>
-                <button class="btn btn-sm btn-secondary" data-open-task="${esc(activeTask.id)}">查看实时日志</button>
-                <button class="btn btn-sm btn-danger" data-cancel-task="${esc(activeTask.id)}">取消</button>
-              </div>
-            </div>
-            <div class="progress-track" style="margin-top:12px">
-              <div class="progress-fill" style="width:${Math.min(100, Math.max(0, activeTask.progress || 0))}%"></div>
-            </div>
-            <div class="stepper">
-              ${PIPELINE_STEPS.map((st, idx) => {
-                const cls = idx < stepIndex ? 'done' : idx === stepIndex ? 'active' : '';
-                return `<div class="step-chip ${cls}">${esc(st.label)}</div>`;
-              }).join('')}
-            </div>
-          </section>`
+        activeTasks.length
+          ? activeTasks
+              .map((activeTask) => {
+                const stepIndex = PIPELINE_STEPS.findIndex((s) => s.key === activeTask.status);
+                return `
+                  <section class="pipeline-hero">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                      <div style="min-width:0;flex:1">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                          ${laneBadge(activeTask.status)}
+                          <strong class="truncate" style="font-size:15px">${esc(activeTask.file_name)}</strong>
+                        </div>
+                        <div class="small muted" style="margin-top:4px">${esc(activeTask.stage_label || '')}</div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:10px">
+                        <span class="mono" style="font-weight:700;font-size:15px">${Math.round(activeTask.progress || 0)}%</span>
+                        <button class="btn btn-sm btn-secondary" data-open-task="${esc(activeTask.id)}">查看实时日志</button>
+                        <button class="btn btn-sm btn-danger" data-cancel-task="${esc(activeTask.id)}">取消</button>
+                      </div>
+                    </div>
+                    <div class="progress-track" style="margin-top:12px">
+                      <div class="progress-fill" style="width:${Math.min(100, Math.max(0, activeTask.progress || 0))}%"></div>
+                    </div>
+                    <div class="stepper">
+                      ${PIPELINE_STEPS.map((st, idx) => {
+                        const cls = idx < stepIndex ? 'done' : idx === stepIndex ? 'active' : '';
+                        return `<div class="step-chip ${cls}">${esc(st.label)}</div>`;
+                      }).join('')}
+                    </div>
+                  </section>`;
+              })
+              .join('')
           : `
           <section class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
             <div>
@@ -123,7 +137,7 @@ export function renderDashboard(container, actions) {
         <div class="kpi-card">
           <div class="kpi-label">排队 / 进行中</div>
           <div class="kpi-value">${(counts.pending || 0) + (counts.running || 0)}</div>
-          <div class="kpi-foot">进行中 ${counts.running || 0} · 等待中 ${counts.pending || 0}</div>
+          <div class="kpi-foot">进行中 ${counts.running || 0}（ASR ${(workerInfo.asr_active_ids || []).length}/${workerInfo.asr_concurrency || 1} · 翻译 ${(workerInfo.llm_active_ids || []).length}/${workerInfo.llm_task_concurrency || 2}）· 等待 ${counts.pending || 0}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">智能跳过已有中字</div>

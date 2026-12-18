@@ -1,5 +1,6 @@
 """Unit tests for Two-Pass LLM translator (Pass 1 Glossary + Pass 2 Chunked JSON & Repair)."""
 
+import asyncio
 import json
 import pytest
 
@@ -12,6 +13,7 @@ from autosrt.translator.llm_client import (
     LlmRateLimitError,
     LlmResponse,
     MultiProviderLlmRouter,
+    SharedProviderPool,
     build_disable_thinking_patch,
     extract_json_text,
     normalize_gemini_model,
@@ -244,6 +246,57 @@ async def test_multi_provider_router_failover_and_pass1_routing():
         ("p_ms", "Qwen/Qwen3.5-27B"),
         ("p_ms", "Qwen/Qwen3.5-27B"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_shared_provider_pool_limits_concurrent_tasks():
+    cfg = AppConfig()
+    cfg.llm.providers = [
+        LlmProviderProfile(
+            id="p_glm_1",
+            name="智谱1并发",
+            provider="openai_compatible",
+            base_url="https://open.bigmodel.cn/api/paas/v4",
+            api_key="key-glm",
+            glossary_model="glm-4.7-flash",
+            translate_model="glm-4.7-flash",
+            max_concurrency=1,
+            priority=10,
+        )
+    ]
+    cfg.llm.active_provider_id = "p_glm_1"
+    cfg.llm.ensure_providers_normalized()
+
+    in_flight = 0
+    peak_in_flight = 0
+
+    class _SlowClient:
+        async def complete_json(self, *, model, schema_model, **kwargs):
+            nonlocal in_flight, peak_in_flight
+            in_flight += 1
+            peak_in_flight = max(peak_in_flight, in_flight)
+            await asyncio.sleep(0.05)
+            in_flight -= 1
+            res = ChunkTranslationResult(translations=[TranslatedLine(id=1, text="译文")])
+            return res, LlmResponse(raw_text=res.model_dump_json(), model=model, latency_ms=50)
+
+    pool = SharedProviderPool()
+    router_a = MultiProviderLlmRouter(
+        cfg.llm, cfg.network, client_factory=lambda _p: _SlowClient(), provider_pool=pool  # type: ignore[arg-type]
+    )
+    router_b = MultiProviderLlmRouter(
+        cfg.llm, cfg.network, client_factory=lambda _p: _SlowClient(), provider_pool=pool  # type: ignore[arg-type]
+    )
+
+    await asyncio.gather(
+        router_a.complete_json_routed(
+            stage="pass2", system_prompt="s", user_prompt="u", schema_model=ChunkTranslationResult
+        ),
+        router_b.complete_json_routed(
+            stage="pass2", system_prompt="s", user_prompt="u", schema_model=ChunkTranslationResult
+        ),
+    )
+    assert peak_in_flight == 1
 
 
 @pytest.mark.asyncio

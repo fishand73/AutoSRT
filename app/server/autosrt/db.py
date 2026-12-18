@@ -199,16 +199,21 @@ class Database:
             return self._row_to_task(row) if row else None
 
     def get_next_pending_task(self) -> dict[str, Any] | None:
+        items = self.list_pending_tasks(limit=1)
+        return items[0] if items else None
+
+    def list_pending_tasks(self, limit: int = 30) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 """
                 SELECT * FROM tasks
                 WHERE status = 'pending'
                 ORDER BY priority DESC, created_at ASC
-                LIMIT 1
-                """
-            ).fetchone()
-            return self._row_to_task(row) if row else None
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [self._row_to_task(r) for r in rows]
 
     def list_tasks(
         self,

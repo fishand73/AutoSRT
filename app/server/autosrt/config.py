@@ -348,6 +348,10 @@ class ScheduleConfig(BaseModel):
     quiet_hours_end: str = "07:00"
     nice_level: int = Field(default=10, ge=0, le=19)
     max_cpu_percent_pause: int = Field(default=0, ge=0, le=99)
+    # Decoupled 3-stage pipeline concurrency (N100 safe defaults)
+    extract_concurrency: int = Field(default=1, ge=1, le=2)
+    asr_concurrency: int = Field(default=1, ge=1, le=2)
+    llm_task_concurrency: int = Field(default=2, ge=1, le=6)
 
 
 class NetworkConfig(BaseModel):

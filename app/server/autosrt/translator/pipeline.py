@@ -9,7 +9,7 @@ from typing import Callable
 from ..config import AppConfig
 from ..media.probe import NfoMetadata
 from ..media.srt import SubtitleCue, polish_translated_cues
-from .llm_client import LlmClient, MultiProviderLlmRouter, normalize_gemini_model
+from .llm_client import LlmClient, MultiProviderLlmRouter, SharedProviderPool, normalize_gemini_model
 from .prompts import build_pass1_prompts, build_pass2_prompts
 from .schemas import ChunkTranslationResult, GlossaryResult
 
@@ -43,10 +43,15 @@ class TwoPassTranslator:
         cfg: AppConfig,
         client: LlmClient | None = None,
         router: MultiProviderLlmRouter | None = None,
+        provider_pool: SharedProviderPool | None = None,
     ) -> None:
         self.cfg = cfg
         self.client = client
-        self.router = router or (None if client is not None else MultiProviderLlmRouter(cfg.llm, cfg.network))
+        self.router = router or (
+            None
+            if client is not None
+            else MultiProviderLlmRouter(cfg.llm, cfg.network, provider_pool=provider_pool)
+        )
 
     def _resolve_model(self, model_name: str) -> str:
         if self.cfg.llm.provider == "gemini":
