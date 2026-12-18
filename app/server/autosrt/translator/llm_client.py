@@ -1,0 +1,298 @@
+"""Unified async LLM client supporting Google Gemini Interactions API and OpenAI-compatible APIs."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import re
+import time
+from dataclasses import dataclass
+from typing import Any, TypeVar
+
+import httpx
+from pydantic import BaseModel
+
+from ..config import LlmConfig, NetworkConfig
+
+
+T = TypeVar("T", bound=BaseModel)
+
+DEPRECATED_GEMINI_PREFIXES = ("gemini-1.5", "gemini-2.0", "gemini-2.5")
+JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+
+
+class LlmClientError(RuntimeError):
+    """Raised when LLM API call fails after retries."""
+
+
+@dataclass
+class LlmResponse:
+    raw_text: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    model: str = ""
+    latency_ms: int = 0
+
+
+def normalize_gemini_model(model_name: str) -> str:
+    """Replace deprecated Gemini model IDs with current Gemini 4 Hydrogen."""
+    m = (model_name or "").strip()
+    if not m:
+        return "gemini-4-hydrogen"
+    lower = m.lower()
+    if lower.startswith(DEPRECATED_GEMINI_PREFIXES):
+        return "gemini-4-hydrogen"
+    return m
+
+
+def extract_json_text(raw: str) -> str:
+    """Extract clean JSON object/array string from LLM output that may wrap think tags or code fences."""
+    text = THINK_BLOCK_RE.sub("", raw or "").strip()
+    if not text:
+        raise ValueError("模型返回为空")
+
+    m = JSON_FENCE_RE.search(text)
+    if m:
+        text = m.group(1).strip()
+
+    if text.startswith("{") or text.startswith("["):
+        return text
+
+    first_obj = text.find("{")
+    last_obj = text.rfind("}")
+    if first_obj != -1 and last_obj > first_obj:
+        return text[first_obj : last_obj + 1]
+
+    first_arr = text.find("[")
+    last_arr = text.rfind("]")
+    if first_arr != -1 and last_arr > first_arr:
+        return text[first_arr : last_arr + 1]
+
+    return text
+
+
+class LlmClient:
+    """Async structured-JSON LLM caller for Gemini (google-genai) & OpenAI-compatible APIs."""
+
+    def __init__(self, llm_cfg: LlmConfig, network_cfg: NetworkConfig | None = None) -> None:
+        self.cfg = llm_cfg
+        self.network_cfg = network_cfg or NetworkConfig()
+
+    def _validate_ready(self) -> None:
+        if not self.cfg.api_key.strip():
+            # Allow keyless local OpenAI-compatible endpoints (e.g. Ollama / vLLM on LAN)
+            if self.cfg.provider == "openai_compatible" and self.cfg.base_url.strip():
+                return
+            raise LlmClientError("尚未配置 LLM API Key，请前往「系统设置 -> AI 翻译」填写 API Key")
+
+    async def complete_json(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        schema_model: type[T],
+        temperature: float | None = None,
+    ) -> tuple[T, LlmResponse]:
+        """Call configured LLM with structured JSON output and automatic retries."""
+        self._validate_ready()
+        temp = self.cfg.temperature if temperature is None else temperature
+        attempts = max(1, int(self.cfg.max_retries) + 1)
+        last_exc: Exception | None = None
+
+        for attempt in range(attempts):
+            try:
+                if self.cfg.provider == "gemini":
+                    resp = await self._call_gemini(
+                        model=normalize_gemini_model(model),
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        schema_model=schema_model,
+                        temperature=temp,
+                    )
+                else:
+                    resp = await self._call_openai_compatible(
+                        model=model or "deepseek-flash",
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        temperature=temp,
+                    )
+
+                cleaned = extract_json_text(resp.raw_text)
+                parsed = schema_model.model_validate_json(cleaned)
+                return parsed, resp
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if attempt + 1 >= attempts:
+                    break
+                backoff = min(20.0, (1.8**attempt) + random.uniform(0.2, 0.9))
+                await asyncio.sleep(backoff)
+
+        raise LlmClientError(f"LLM 请求在 {attempts} 次尝试后失败: {last_exc}") from last_exc
+
+    async def _call_gemini(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        schema_model: type[BaseModel],
+        temperature: float,
+    ) -> LlmResponse:
+        """Invoke Google Gemini Interactions API using official google-genai >= 3.5.0 SDK."""
+        try:
+            from google import genai  # type: ignore
+        except ImportError as exc:
+            raise LlmClientError(
+                "未安装 google-genai>=3.5.0 SDK，请执行 pip install -U google-genai"
+            ) from exc
+
+        def _sync_invoke() -> LlmResponse:
+            t0 = time.perf_counter()
+            http_options: dict[str, Any] = {}
+            if self.cfg.base_url.strip():
+                http_options["base_url"] = self.cfg.base_url.strip().rstrip("/")
+            if self.network_cfg.http_proxy.strip():
+                http_options["client_args"] = {"proxy": self.network_cfg.http_proxy.strip()}
+
+            client = genai.Client(
+                api_key=self.cfg.api_key.strip(),
+                http_options=http_options or None,
+            )
+            try:
+                interaction = client.interactions.create(
+                    model=model,
+                    system_instruction=system_prompt,
+                    input=user_prompt,
+                    store=False,
+                    generation_config={
+                        "temperature": float(temperature),
+                    },
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": schema_model.model_json_schema(),
+                    },
+                    timeout=float(self.cfg.request_timeout_s),
+                )
+                output_text = interaction.output_text or ""
+                usage = getattr(interaction, "usage", None)
+                in_tok = int(
+                    getattr(usage, "total_input_tokens", None)
+                    or getattr(usage, "input_tokens", None)
+                    or 0
+                )
+                out_tok = int(
+                    getattr(usage, "total_output_tokens", None)
+                    or getattr(usage, "output_tokens", None)
+                    or 0
+                )
+                elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                return LlmResponse(
+                    raw_text=output_text,
+                    prompt_tokens=in_tok,
+                    completion_tokens=out_tok,
+                    model=model,
+                    latency_ms=elapsed_ms,
+                )
+            finally:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        return await asyncio.to_thread(_sync_invoke)
+
+    async def _call_openai_compatible(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+    ) -> LlmResponse:
+        """Invoke DeepSeek / OpenRouter / SiliconFlow / Ollama / any OpenAI-compatible Chat API."""
+        base = (self.cfg.base_url.strip() or "https://api.deepseek.com/v1").rstrip("/")
+        url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+
+        headers = {"Content-Type": "application/json"}
+        if self.cfg.api_key.strip():
+            headers["Authorization"] = f"Bearer {self.cfg.api_key.strip()}"
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "temperature": float(temperature),
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "response_format": {"type": "json_object"},
+        }
+
+        proxy = self.network_cfg.http_proxy.strip() or None
+        t0 = time.perf_counter()
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                connect=20.0,
+                read=float(self.cfg.request_timeout_s),
+                write=30.0,
+                pool=30.0,
+            ),
+            proxy=proxy,
+        ) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            # Some third-party gateways or local models reject response_format={"type": "json_object"}
+            if resp.status_code == 400 and "response_format" in resp.text.lower():
+                payload.pop("response_format", None)
+                resp = await client.post(url, headers=headers, json=payload)
+
+            if resp.status_code >= 400:
+                raise LlmClientError(f"HTTP {resp.status_code}: {resp.text[:400]}")
+
+            data = resp.json()
+
+        choices = data.get("choices") or []
+        if not choices:
+            raise LlmClientError(f"响应中缺少 choices 字段: {json.dumps(data, ensure_ascii=False)[:300]}")
+
+        content = ((choices[0].get("message") or {}).get("content") or "").strip()
+        usage = data.get("usage") or {}
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return LlmResponse(
+            raw_text=content,
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            model=model,
+            latency_ms=elapsed_ms,
+        )
+
+    async def test_connection(self) -> dict[str, Any]:
+        """Verify credentials, endpoint reachability, and JSON output reliability."""
+
+        class _PingResult(BaseModel):
+            ok: bool
+            reply: str
+
+        model = (
+            normalize_gemini_model(self.cfg.translate_model)
+            if self.cfg.provider == "gemini"
+            else (self.cfg.translate_model or "deepseek-flash")
+        )
+        parsed, resp = await self.complete_json(
+            model=model,
+            system_prompt="Return strict JSON with keys ok (boolean true) and reply (short Chinese greeting).",
+            user_prompt='Reply with {"ok": true, "reply": "连接成功"}',
+            schema_model=_PingResult,
+            temperature=0.0,
+        )
+        return {
+            "ok": bool(parsed.ok),
+            "reply": parsed.reply,
+            "model": resp.model,
+            "latency_ms": resp.latency_ms,
+            "provider": self.cfg.provider,
+        }

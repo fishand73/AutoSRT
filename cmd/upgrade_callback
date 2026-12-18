@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+
+# Sync updated Python requirements after package upgrade while preserving user data & models
+export PATH="/usr/trim/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+
+APP_DEST="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/app}"
+PKG_VAR="${TRIM_PKGVAR:-/tmp/autosrt_var}"
+PKG_ETC="${TRIM_PKGETC:-${PKG_VAR}/etc}"
+SERVER_DIR="${APP_DEST}/server"
+VENV_DIR="${PKG_VAR}/venv"
+LOG_FILE="${PKG_VAR}/logs/upgrade.log"
+
+mkdir -p "${PKG_VAR}/logs"
+
+if [ -x "${VENV_DIR}/bin/pip" ]; then
+    USE_CN="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("1" if d.get("network",{}).get("use_cn_mirror",True) else "0")' "${PKG_ETC}/config.json" 2>/dev/null || echo "1")"
+    PIP_ARGS=()
+    if [ "${USE_CN}" = "1" ]; then
+        PIP_ARGS=(-i "https://pypi.tuna.tsinghua.edu.cn/simple" --trusted-host "pypi.tuna.tsinghua.edu.cn")
+    fi
+    "${VENV_DIR}/bin/pip" install --disable-pip-version-check -r "${SERVER_DIR}/requirements.txt" "${PIP_ARGS[@]}" >> "${LOG_FILE}" 2>&1 || true
+fi
+
+exit 0

@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+
+# Post-uninstall cleanup respecting wizard_keep_data choice
+PKG_VAR="${TRIM_PKGVAR:-}"
+PKG_ETC="${TRIM_PKGETC:-}"
+KEEP_DATA="${wizard_keep_data:-true}"
+
+if [ "${KEEP_DATA}" = "false" ]; then
+    [ -n "${PKG_VAR}" ] && [ -d "${PKG_VAR}" ] && rm -rf "${PKG_VAR}"
+    [ -n "${PKG_ETC}" ] && [ -d "${PKG_ETC}" ] && rm -rf "${PKG_ETC}"
+else
+    # Keep models, DB, and config; clean transient temp/venv artifacts
+    [ -n "${PKG_VAR}" ] && rm -rf "${PKG_VAR}/tmp" "${PKG_VAR}/autosrt.pid"
+fi
+
+exit 0

@@ -1,0 +1,4 @@
+#!/bin/bash
+
+# Called before application uninstall starts
+exit 0

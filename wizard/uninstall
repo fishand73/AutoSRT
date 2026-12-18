@@ -1,0 +1,27 @@
+[
+  {
+    "stepTitle": "卸载确认",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "卸载应用不会删除已经生成在视频同级目录中的 .srt 字幕文件。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_keep_data",
+        "label": "是否保留已下载的 ASR 模型缓存、数据库与配置文件？",
+        "initValue": "true",
+        "options": [
+          {
+            "label": "保留模型与配置（推荐，重装免重新下载）",
+            "value": "true"
+          },
+          {
+            "label": "彻底清理应用数据目录与模型缓存",
+            "value": "false"
+          }
+        ]
+      }
+    ]
+  }
+]

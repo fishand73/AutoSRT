@@ -1,0 +1,134 @@
+"""Unit tests for SRT handling, SenseVoice cleanup, sibling subtitle checks, and ffprobe parsing."""
+
+from pathlib import Path
+
+from autosrt.config import ProbeConfig
+from autosrt.media.probe import (
+    find_external_chinese_subtitles,
+    parse_ffprobe_payload,
+    read_sibling_nfo,
+)
+from autosrt.media.srt import (
+    SubtitleCue,
+    clean_sensevoice_text,
+    format_srt_timestamp,
+    parse_srt,
+    refine_cues,
+    render_bilingual_srt,
+    render_srt,
+)
+
+
+def test_clean_sensevoice_tags_and_lang():
+    text, lang = clean_sensevoice_text("<|en|><|NEUTRAL|><|Speech|><|withitn|>  Hello,   world! ")
+    assert text == "Hello, world!"
+    assert lang == "en"
+
+    zh_text, zh_lang = clean_sensevoice_text("<|zh|><|HAPPY|><|Speech|>今天天气真不错。")
+    assert zh_text == "今天天气真不错。"
+    assert zh_lang == "zh"
+
+
+def test_srt_roundtrip_and_bilingual():
+    cues = [
+        SubtitleCue(index=1, start=1.25, end=3.5, text="We have to go now.", translated="我们现在必须走。"),
+        SubtitleCue(index=2, start=4.0, end=6.789, text="Wait for me!", translated="等等我！"),
+    ]
+    assert format_srt_timestamp(3661.045) == "01:01:01,045"
+
+    orig_srt = render_srt(cues, use_translated=False)
+    parsed = parse_srt("\ufeff" + orig_srt)
+    assert len(parsed) == 2
+    assert parsed[0].text == "We have to go now."
+    assert abs(parsed[1].end - 6.789) < 0.002
+
+    bi = render_bilingual_srt(cues, zh_on_top=True)
+    assert "我们现在必须走。\nWe have to go now." in bi
+
+
+def test_refine_cues_splits_overlong_segment():
+    long_text = "First sentence is quite long here. Second sentence continues the dialogue clearly. Third sentence wraps it up."
+    cues = [SubtitleCue(index=1, start=0.0, end=12.0, text=long_text)]
+    refined = refine_cues(cues, max_chars=50, max_duration=6.0)
+    assert len(refined) >= 2
+    assert refined[0].start == 0.0
+    assert refined[-1].end >= 11.9
+    for i in range(1, len(refined)):
+        assert refined[i].start >= refined[i - 1].end
+
+
+def test_find_external_chinese_subtitles(tmp_path: Path):
+    video = tmp_path / "Dune.Part.Two.2024.mkv"
+    video.write_bytes(b"fake")
+    (tmp_path / "Dune.Part.Two.2024.orig.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHi\n", encoding="utf-8")
+    (tmp_path / "Dune.Part.Two.2024.en.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHi\n", encoding="utf-8")
+
+    cfg = ProbeConfig()
+    assert find_external_chinese_subtitles(video, cfg.external_zh_suffixes) == []
+
+    zh_ass = tmp_path / "Dune.Part.Two.2024.chs&eng.ass"
+    zh_ass.write_text("[Script Info]", encoding="utf-8")
+    found = find_external_chinese_subtitles(video, cfg.external_zh_suffixes)
+    assert str(zh_ass) in found
+
+    # Ensure Ep1.mkv is NOT falsely skipped when Ep10.zh.srt exists
+    ep1 = tmp_path / "Ep1.mkv"
+    ep1.write_bytes(b"fake")
+    (tmp_path / "Ep10.zh.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\n你好\n", encoding="utf-8")
+    (tmp_path / "Ep1.Special.zh.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\n你好\n", encoding="utf-8")
+    assert find_external_chinese_subtitles(ep1, cfg.external_zh_suffixes) == []
+
+
+def test_parse_ffprobe_embedded_zh_and_audio_selection():
+    payload = {
+        "format": {"duration": "5400.5"},
+        "streams": [
+            {"index": 0, "codec_type": "video", "codec_name": "hevc"},
+            {
+                "index": 1,
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "channels": 2,
+                "tags": {"language": "eng", "title": "Director Commentary"},
+                "disposition": {"default": 0, "comment": 1},
+            },
+            {
+                "index": 2,
+                "codec_type": "audio",
+                "codec_name": "eac3",
+                "channels": 6,
+                "tags": {"language": "eng", "title": "English 5.1"},
+                "disposition": {"default": 1, "comment": 0},
+            },
+            {
+                "index": 3,
+                "codec_type": "subtitle",
+                "codec_name": "subrip",
+                "tags": {"language": "chi", "title": "简体中文"},
+            },
+        ],
+    }
+    dur, subs, audios, best = parse_ffprobe_payload(payload, ProbeConfig())
+    assert dur == 5400.5
+    assert len(subs) == 1 and subs[0].is_chinese is True
+    assert len(audios) == 2
+    assert best is not None and best.stream_index == 2 and best.audio_ordinal == 1
+
+
+def test_read_sibling_nfo(tmp_path: Path):
+    video = tmp_path / "Episode01.mkv"
+    video.write_bytes(b"fake")
+    (tmp_path / "Episode01.nfo").write_text(
+        """<episodedetails>
+            <title>Pilot</title>
+            <showtitle>Severance</showtitle>
+            <plot>Mark leads a team of office workers.</plot>
+            <actor><name>Adam Scott</name><role>Mark Scout</role></actor>
+        </episodedetails>""",
+        encoding="utf-8",
+    )
+    nfo = read_sibling_nfo(video)
+    assert nfo is not None
+    ctx = nfo.to_prompt_context()
+    assert "Severance" in ctx
+    assert "Mark Scout" in ctx

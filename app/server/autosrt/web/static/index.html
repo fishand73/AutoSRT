@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <base href="__AUTOSRT_BASE__/" />
+  <title>AutoSRT 智能字幕</title>
+  <link rel="stylesheet" href="__AUTOSRT_BASE__/static/css/fnos.css?v=__AUTOSRT_VERSION__" />
+  <script>window.__AUTOSRT_BASE__ = "__AUTOSRT_BASE__";</script>
+</head>
+<body>
+  <div id="app" class="fnos-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="fnos-sidebar">
+      <div class="brand-header">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="brandGrad" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#1677FF"/>
+                <stop offset="100%" stop-color="#10B9D6"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="36" height="36" rx="10" fill="url(#brandGrad)"/>
+            <rect x="7" y="8" width="26" height="16" rx="4" fill="white" fill-opacity="0.22"/>
+            <rect x="10" y="14" width="2.4" height="5" rx="1.2" fill="white"/>
+            <rect x="14.2" y="11" width="2.4" height="10.5" rx="1.2" fill="white"/>
+            <rect x="18.4" y="9.5" width="2.4" height="13" rx="1.2" fill="white"/>
+            <rect x="22.6" y="12" width="2.4" height="8.5" rx="1.2" fill="white"/>
+            <rect x="26.8" y="13.5" width="2.4" height="6" rx="1.2" fill="white"/>
+            <rect x="9" y="27.5" width="22" height="2.6" rx="1.3" fill="white"/>
+            <rect x="13" y="32" width="14" height="2.4" rx="1.2" fill="white" fill-opacity="0.82"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title">AutoSRT</div>
+          <div class="brand-sub">
+            <span id="env-badge" class="pill pill-blue-soft">fnOS Native</span>
+            <span id="version-text">v__AUTOSRT_VERSION__</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="主导航">
+        <button class="nav-item active" data-route="dashboard">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></svg>
+          <span class="nav-label-full">总览仪表盘</span><span class="nav-label-short">总览</span>
+        </button>
+        <button class="nav-item" data-route="tasks">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" stroke-linecap="round"/></svg>
+          <span class="nav-label-full">任务队列</span><span class="nav-label-short">任务</span>
+          <span id="nav-tasks-badge" class="nav-badge hidden">0</span>
+        </button>
+        <button class="nav-item" data-route="libraries">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+          <span class="nav-label-full">监听与媒体库</span><span class="nav-label-short">媒体库</span>
+        </button>
+        <button class="nav-item" data-route="models">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2L3 7l9 5 9-5-9-5zM3 12l9 5 9-5M3 17l9 5 9-5" stroke-linejoin="round"/></svg>
+          <span class="nav-label-full">引擎与模型</span><span class="nav-label-short">模型</span>
+        </button>
+        <button class="nav-item" data-route="settings">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="nav-label-full">系统设置</span><span class="nav-label-short">设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="mini-telemetry">
+          <div class="mini-row">
+            <span class="mini-label">CPU</span>
+            <span id="sb-cpu-val" class="mini-val">--%</span>
+          </div>
+          <div class="mini-bar"><div id="sb-cpu-bar" class="mini-bar-fill" style="width:0%"></div></div>
+          <div class="mini-row" style="margin-top:8px">
+            <span class="mini-label">内存</span>
+            <span id="sb-mem-val" class="mini-val">--%</span>
+          </div>
+          <div class="mini-bar"><div id="sb-mem-bar" class="mini-bar-fill mem" style="width:0%"></div></div>
+        </div>
+        <div class="sidebar-status-row">
+          <span id="sb-watcher-dot" class="status-dot dot-muted"></span>
+          <span id="sb-watcher-text" class="truncate">监听初始化中...</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="fnos-main">
+      <header class="fnos-topbar">
+        <div class="topbar-left">
+          <h1 id="page-title">总览仪表盘</h1>
+          <span id="page-subtitle" class="topbar-sub">本地离线 ASR 识别 · 两段式大模型字幕翻译</span>
+        </div>
+        <div class="topbar-actions">
+          <span id="sse-indicator" class="sse-pill" title="实时事件推送通道">
+            <span class="status-dot dot-success"></span>
+            <span>实时同步</span>
+          </span>
+          <button id="btn-quick-scan" class="btn btn-secondary" title="立即扫描媒体目录">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            <span class="btn-label">立即扫描</span>
+          </button>
+          <button id="btn-toggle-worker" class="btn btn-secondary">暂停队列</button>
+          <button id="btn-add-video" class="btn btn-primary" title="手动添加视频">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
+            <span class="btn-label">添加视频</span>
+          </button>
+          <button id="btn-theme" class="btn btn-icon-only" title="切换浅色/深色主题" aria-label="切换主题">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main id="view-container" class="fnos-content"></main>
+    </div>
+  </div>
+
+  <!-- Slide-over Task Inspector Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="task-drawer" class="fnos-drawer hidden" aria-hidden="true">
+    <div class="drawer-header">
+      <div class="drawer-title-wrap">
+        <h2 id="drawer-title" class="truncate">任务详情</h2>
+        <div id="drawer-subtitle" class="drawer-sub truncate"></div>
+      </div>
+      <button id="drawer-close" class="btn btn-icon-only" aria-label="关闭抽屉">✕</button>
+    </div>
+    <div class="drawer-tabs">
+      <button class="tab-btn active" data-drawer-tab="logs">运行日志与进度</button>
+      <button class="tab-btn" data-drawer-tab="glossary">全局梗概与名词表</button>
+      <button class="tab-btn" data-drawer-tab="subtitles">双栏字幕校对</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <!-- Generic Modal (NAS Folder Browser / Add Video) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-dialog" class="fnos-modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modal-title">选择目录</h3>
+        <button id="modal-close" class="btn btn-icon-only" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-root" class="toast-root"></div>
+
+  <script type="module" src="__AUTOSRT_BASE__/static/js/app.js?v=__AUTOSRT_VERSION__"></script>
+</body>
+</html>

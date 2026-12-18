@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+
+# Backup config & SQLite DB before upgrade
+PKG_VAR="${TRIM_PKGVAR:-/tmp/autosrt_var}"
+PKG_ETC="${TRIM_PKGETC:-${PKG_VAR}/etc}"
+BACKUP_DIR="${PKG_VAR}/upgrade_backup"
+
+mkdir -p "${BACKUP_DIR}"
+[ -f "${PKG_ETC}/config.json" ] && cp -f "${PKG_ETC}/config.json" "${BACKUP_DIR}/config.json.bak"
+[ -f "${PKG_VAR}/autosrt.db" ] && cp -f "${PKG_VAR}/autosrt.db" "${BACKUP_DIR}/autosrt.db.bak"
+
+exit 0

@@ -1,0 +1,12 @@
+appname               = autosrt
+version               = 1.0.8
+display_name          = AutoSRT 智能字幕
+desc                  = 专为飞牛 NAS (Intel N100) 打造的离线视频字幕生成与两段式 AI 翻译工具：接入飞牛统一网关免配置端口，支持 SenseVoiceSmall / faster-whisper 双 ASR 引擎、目录实时监听、自动跳过已有中字、全局术语表建表与分块精准翻译，输出标准 .zh.srt / 双语 .zh-en.srt。
+platform              = x86
+source                = thirdparty
+maintainer            = fishand73
+maintainer_url        = https://github.com/fishand73/AutoSRT
+distributor           = AutoSRT Community
+ctl_stop              = true
+desktop_uidir         = ui
+desktop_applaunchname = autosrt.Application

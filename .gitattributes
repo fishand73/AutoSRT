@@ -1,0 +1,13 @@
+* text=auto
+*.sh text eol=lf
+cmd/* text eol=lf
+manifest text eol=lf
+config/* text eol=lf
+wizard/* text eol=lf
+app/ui/config text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.yml text eol=lf
+*.ps1 text eol=crlf

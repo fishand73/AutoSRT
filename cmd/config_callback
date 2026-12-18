@@ -1,0 +1,74 @@
+#!/bin/bash
+set -euo pipefail
+
+# Called after user changes application settings or folder permissions in fnOS App Center.
+# Persist latest TRIM_DATA_ACCESSIBLE_PATHS & TRIM_DATA_SHARE_PATHS so the running AutoSRT
+# Python service immediately discovers newly authorized personal/shared folders without restart.
+PKG_VAR="${TRIM_PKGVAR:-/tmp/autosrt_var}"
+PKG_ETC="${TRIM_PKGETC:-${PKG_VAR}/etc}"
+LOG_DIR="${PKG_VAR}/logs"
+LOG_FILE="${LOG_DIR}/service.log"
+
+mkdir -p "${PKG_ETC}" "${LOG_DIR}"
+
+python3 - "${PKG_ETC}/fnos_paths.json" <<'PYEOF'
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+out_path = Path(sys.argv[1])
+
+def split_paths(raw: str) -> list[str]:
+    if not raw:
+        return []
+    out = []
+    for part in raw.split(":"):
+        p = part.strip()
+        if p and p not in out:
+            out.append(p)
+    return out
+
+existing = {}
+if out_path.exists():
+    try:
+        existing = json.loads(out_path.read_text(encoding="utf-8"))
+    except Exception:
+        existing = {}
+
+if "TRIM_DATA_ACCESSIBLE_PATHS" in os.environ:
+    accessible = split_paths(os.environ.get("TRIM_DATA_ACCESSIBLE_PATHS", ""))
+else:
+    accessible = list(existing.get("accessible_paths") or [])
+
+if "TRIM_DATA_SHARE_PATHS" in os.environ:
+    shares = split_paths(os.environ.get("TRIM_DATA_SHARE_PATHS", ""))
+else:
+    shares = list(existing.get("share_paths") or [])
+
+# Also capture any additional TRIM_* path variables for forward compatibility
+extra_trim = {
+    k: v
+    for k, v in os.environ.items()
+    if k.startswith("TRIM_") and ("PATH" in k or "DIR" in k or "SHARE" in k or "ACCESS" in k)
+}
+
+payload = {
+    "accessible_paths": accessible,
+    "share_paths": shares,
+    "trim_env": extra_trim,
+    "source": "config_callback",
+    "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+
+tmp = out_path.with_suffix(".json.tmp")
+tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+os.replace(tmp, out_path)
+PYEOF
+
+printf '[%s] [cmd/config_callback] Synced TRIM_DATA_ACCESSIBLE_PATHS=%s\n' \
+    "$(date '+%Y-%m-%d %H:%M:%S')" \
+    "${TRIM_DATA_ACCESSIBLE_PATHS:-<empty>}" >> "${LOG_FILE}"
+
+exit 0

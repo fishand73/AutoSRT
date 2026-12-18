@@ -1,0 +1,127 @@
+#!/bin/bash
+set -euo pipefail
+
+# Post-install setup: bootstrap isolated Python venv, install core + selected ASR engine, write wizard config.
+export PATH="/usr/trim/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+
+APP_DEST="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/app}"
+PKG_VAR="${TRIM_PKGVAR:-/tmp/autosrt_var}"
+PKG_ETC="${TRIM_PKGETC:-${PKG_VAR}/etc}"
+SERVER_DIR="${APP_DEST}/server"
+VENV_DIR="${PKG_VAR}/venv"
+LOG_DIR="${PKG_VAR}/logs"
+LOG_FILE="${LOG_DIR}/install.log"
+
+mkdir -p "${PKG_VAR}" "${PKG_ETC}" "${LOG_DIR}" "${PKG_VAR}/models" "${PKG_VAR}/tmp"
+
+log() {
+    printf '[%s] [install_callback] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "${LOG_FILE}"
+}
+
+MIRROR_MODE="${wizard_pip_mirror:-cn}"
+PIP_ARGS=()
+if [ "${MIRROR_MODE}" = "cn" ]; then
+    PIP_ARGS=(-i "https://pypi.tuna.tsinghua.edu.cn/simple" --trusted-host "pypi.tuna.tsinghua.edu.cn")
+fi
+
+log "Initializing Python virtual environment at ${VENV_DIR}..."
+if [ ! -x "${VENV_DIR}/bin/python3" ]; then
+    if python3 -m venv "${VENV_DIR}" >> "${LOG_FILE}" 2>&1; then
+        log "Created venv with python3 -m venv."
+    else
+        log "python3 -m venv failed (python3-venv may be absent); attempting pip --target fallback."
+        mkdir -p "${PKG_VAR}/site-packages"
+    fi
+fi
+
+if [ -x "${VENV_DIR}/bin/pip" ]; then
+    "${VENV_DIR}/bin/pip" install --upgrade pip wheel "${PIP_ARGS[@]}" >> "${LOG_FILE}" 2>&1 || true
+    log "Installing AutoSRT core dependencies..."
+    "${VENV_DIR}/bin/pip" install -r "${SERVER_DIR}/requirements.txt" "${PIP_ARGS[@]}" >> "${LOG_FILE}" 2>&1 || log "WARN: core pip install had errors, check ${LOG_FILE}"
+
+    ASR_ENGINE="${wizard_asr_engine:-sensevoice}"
+    if [ "${ASR_ENGINE}" = "faster_whisper" ]; then
+        log "Installing faster-whisper engine..."
+        "${VENV_DIR}/bin/pip" install -r "${SERVER_DIR}/requirements-whisper.txt" "${PIP_ARGS[@]}" >> "${LOG_FILE}" 2>&1 || log "WARN: faster-whisper install failed, can retry in UI."
+    else
+        log "Installing SenseVoiceSmall (sherpa-onnx) engine..."
+        "${VENV_DIR}/bin/pip" install -r "${SERVER_DIR}/requirements-sensevoice.txt" "${PIP_ARGS[@]}" >> "${LOG_FILE}" 2>&1 || log "WARN: sherpa-onnx install failed, can retry in UI."
+    fi
+elif command -v pip3 >/dev/null 2>&1; then
+    log "Using pip3 --target ${PKG_VAR}/site-packages..."
+    pip3 install --target "${PKG_VAR}/site-packages" -r "${SERVER_DIR}/requirements.txt" "${PIP_ARGS[@]}" >> "${LOG_FILE}" 2>&1 || true
+    if [ "${wizard_asr_engine:-sensevoice}" = "faster_whisper" ]; then
+        pip3 install --target "${PKG_VAR}/site-packages" -r "${SERVER_DIR}/requirements-whisper.txt" "${PIP_ARGS[@]}" >> "${LOG_FILE}" 2>&1 || true
+    else
+        pip3 install --target "${PKG_VAR}/site-packages" -r "${SERVER_DIR}/requirements-sensevoice.txt" "${PIP_ARGS[@]}" >> "${LOG_FILE}" 2>&1 || true
+    fi
+else
+    log "WARN: Neither venv pip nor pip3 available. Please ensure host python3-venv or pip3 is available."
+fi
+
+# Persist initial configuration from wizard inputs safely using Python JSON serializer
+python3 - "${PKG_ETC}/config.json" <<'PYEOF'
+import json
+import os
+import sys
+from pathlib import Path
+
+cfg_path = Path(sys.argv[1])
+
+existing = {}
+if cfg_path.exists():
+    try:
+        existing = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        existing = {}
+
+watch_raw = os.environ.get("wizard_watch_dir", "").strip()
+watch_dirs = [p.strip() for p in watch_raw.split(",") if p.strip()]
+accessible = os.environ.get("TRIM_DATA_ACCESSIBLE_PATHS", "").strip()
+if not watch_dirs and accessible:
+    watch_dirs = [p.strip() for p in accessible.split(":") if p.strip()]
+
+asr_engine = os.environ.get("wizard_asr_engine", "sensevoice").strip() or "sensevoice"
+llm_provider = os.environ.get("wizard_llm_provider", "gemini").strip() or "gemini"
+llm_base_url = os.environ.get("wizard_llm_base_url", "").strip()
+llm_api_key = os.environ.get("wizard_llm_api_key", "").strip()
+mirror_mode = os.environ.get("wizard_pip_mirror", "cn").strip() or "cn"
+
+if llm_provider == "openai_compatible" and not llm_base_url:
+    llm_base_url = "https://api.deepseek.com/v1"
+
+default_model = "gemini-4-hydrogen" if llm_provider == "gemini" else "deepseek-flash"
+
+if not existing:
+    existing = {
+        "server": {"host": "127.0.0.1", "port": 18680},
+        "watcher": {
+            "enabled": True,
+            "watch_dirs": watch_dirs,
+            "scan_interval_minutes": 15,
+            "stability_seconds": 10,
+            "use_polling_fallback": True,
+        },
+        "asr": {
+            "engine": asr_engine,
+            "cpu_threads": 4,
+        },
+        "llm": {
+            "enabled": bool(llm_api_key),
+            "provider": llm_provider,
+            "api_key": llm_api_key,
+            "base_url": llm_base_url,
+            "glossary_model": default_model,
+            "translate_model": default_model,
+        },
+        "network": {
+            "use_cn_mirror": mirror_mode == "cn",
+        },
+    }
+
+cfg_path.parent.mkdir(parents=True, exist_ok=True)
+cfg_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+PYEOF
+
+log "install_callback completed successfully."
+exit 0

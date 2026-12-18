@@ -1,0 +1,82 @@
+[
+  {
+    "stepTitle": "基础与监听设置",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "AutoSRT 已接入飞牛统一网关，无需手动配置端口，可直接通过飞牛桌面或 fnConnect 远程打开。安装完成后，请在「应用中心 -> AutoSRT -> 应用设置 -> 文件夹权限」中授予媒体库目录读写权限。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_watch_dir",
+        "label": "初始监听媒体目录（可选，多个用英文逗号分隔）",
+        "initValue": ""
+      },
+      {
+        "type": "radio",
+        "field": "wizard_asr_engine",
+        "label": "默认本地 ASR 引擎（针对 Intel N100 优化）",
+        "initValue": "sensevoice",
+        "options": [
+          {
+            "label": "SenseVoiceSmall (sherpa-onnx INT8，N100 极速 10x+ 推荐)",
+            "value": "sensevoice"
+          },
+          {
+            "label": "faster-whisper (CTranslate2 INT8，欧美长难句优先)",
+            "value": "faster_whisper"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "stepTitle": "翻译大模型配置（可跳过，安装后在 WebUI 配置）",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_llm_provider",
+        "label": "LLM 服务商",
+        "initValue": "gemini",
+        "options": [
+          {
+            "label": "Google Gemini (gemini-4-hydrogen / gemini-3.5-flash-lite)",
+            "value": "gemini"
+          },
+          {
+            "label": "DeepSeek / OpenAI 兼容 API",
+            "value": "openai_compatible"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_llm_base_url",
+        "label": "API Base URL（DeepSeek 默认 https://api.deepseek.com/v1，Gemini 留空）",
+        "initValue": ""
+      },
+      {
+        "type": "password",
+        "field": "wizard_llm_api_key",
+        "label": "API Key（留空则仅生成 .orig.srt，后续可在管理台填写）",
+        "initValue": ""
+      },
+      {
+        "type": "radio",
+        "field": "wizard_pip_mirror",
+        "label": "Python 依赖与模型下载源",
+        "initValue": "cn",
+        "options": [
+          {
+            "label": "国内镜像加速（清华 PyPI + HF-Mirror / GitHub 代理）",
+            "value": "cn"
+          },
+          {
+            "label": "官方直连（PyPI + HuggingFace / GitHub）",
+            "value": "official"
+          }
+        ]
+      }
+    ]
+  }
+]

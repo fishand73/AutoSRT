@@ -1,0 +1,4 @@
+#!/bin/bash
+
+# Called before user changes application settings/folder permissions in fnOS App Center
+exit 0

@@ -1,0 +1,92 @@
+"""Unit tests for Two-Pass LLM translator (Pass 1 Glossary + Pass 2 Chunked JSON & Repair)."""
+
+import json
+import pytest
+
+from autosrt.config import AppConfig
+from autosrt.media.srt import SubtitleCue
+from autosrt.translator.llm_client import LlmResponse, extract_json_text, normalize_gemini_model
+from autosrt.translator.pipeline import TwoPassTranslator
+from autosrt.translator.schemas import ChunkTranslationResult, GlossaryEntry, GlossaryResult, TranslatedLine
+
+
+class FakeLlmClient:
+    """Deterministic mock LLM verifying Pass 1 glossary injection, 5-line context, and repair."""
+
+    def __init__(self, drop_id_once: int | None = None) -> None:
+        self.calls: list[dict] = []
+        self.drop_id_once = drop_id_once
+        self._dropped = False
+
+    async def complete_json(self, *, model, system_prompt, user_prompt, schema_model, temperature=None):
+        self.calls.append({"model": model, "system": system_prompt, "user": user_prompt, "schema": schema_model.__name__})
+
+        if schema_model is GlossaryResult:
+            result = GlossaryResult(
+                title_guess="Test Sci-Fi",
+                genre="Sci-Fi",
+                synopsis="Captain Vance explores Europa.",
+                tone_guide="干练自然口语",
+                glossary=[
+                    GlossaryEntry(source="Vance", target="万斯", category="character", notes="舰长"),
+                    GlossaryEntry(source="Europa", target="木卫二", category="location"),
+                ],
+            )
+            return result, LlmResponse(raw_text=result.model_dump_json(), prompt_tokens=120, completion_tokens=60, model=model, latency_ms=25)
+
+        if schema_model is ChunkTranslationResult:
+            # Parse JSON payload at end of prompt
+            marker = "返回 JSON） ===\n"
+            raw_items = user_prompt.split(marker, 1)[1].strip()
+            items = json.loads(raw_items)
+            lines = []
+            for it in items:
+                if self.drop_id_once == it["id"] and not self._dropped:
+                    self._dropped = True
+                    continue
+                lines.append(TranslatedLine(id=it["id"], text=f"译:{it['text']}"))
+            res = ChunkTranslationResult(translations=lines)
+            return res, LlmResponse(raw_text=res.model_dump_json(), prompt_tokens=80, completion_tokens=70, model=model, latency_ms=18)
+
+        raise AssertionError(f"Unexpected schema {schema_model}")
+
+
+def test_normalize_gemini_and_json_extract():
+    assert normalize_gemini_model("gemini-2.5-flash") == "gemini-4-hydrogen"
+    assert normalize_gemini_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
+    assert extract_json_text('```json\n{"ok": true}\n```') == '{"ok": true}'
+    assert (
+        extract_json_text('<think>draft {"wrong": 1}</think>\n```json\n{"ok": true}\n```')
+        == '{"ok": true}'
+    )
+
+
+@pytest.mark.asyncio
+async def test_two_pass_translation_with_context_and_self_healing():
+    cfg = AppConfig()
+    cfg.llm.chunk_size = 20
+    cfg.llm.context_lines = 5
+    cfg.llm.max_concurrency = 2
+
+    cues = [
+        SubtitleCue(index=i, start=float(i), end=float(i) + 0.8, text=f"Line {i} for Vance on Europa")
+        for i in range(1, 46)
+    ]
+
+    fake = FakeLlmClient(drop_id_once=25)
+    translator = TwoPassTranslator(cfg, client=fake)
+    outcome = await translator.translate(cues, video_name="Europa.mkv", detected_language="en")
+
+    # 1 Pass1 + 3 Pass2 chunks (20, 20, 5) + 1 repair call for dropped id 25 = 5 calls
+    assert len(fake.calls) == 5
+    assert outcome.glossary.glossary[0].target == "万斯"
+    assert len(outcome.cues) == 45
+    assert outcome.cues[24].translated == "译:Line 25 for Vance on Europa"
+
+    # Verify chunk 2 prompt received glossary + previous 5 lines context ([16]..[20])
+    pass2_prompts = [c["user"] for c in fake.calls if c["schema"] == "ChunkTranslationResult"]
+    chunk2_prompt = next(p for p in pass2_prompts if '"id": 21' in p)
+    assert "Vance => 万斯" in chunk2_prompt
+    assert "[16] Line 16" in chunk2_prompt
+    assert "[20] Line 20" in chunk2_prompt
+    assert "[15] Line 15" not in chunk2_prompt

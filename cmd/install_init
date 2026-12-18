@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+
+# Pre-install host environment verification on fnOS
+export PATH="/usr/trim/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: 宿主机未检测到 python3，请先在飞牛系统环境确认 python3 可用。" >&2
+    exit 1
+fi
+
+PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+PY_MAJOR="$(echo "${PY_VER}" | cut -d. -f1)"
+PY_MINOR="$(echo "${PY_VER}" | cut -d. -f2)"
+
+if [ "${PY_MAJOR}" -lt 3 ] || { [ "${PY_MAJOR}" -eq 3 ] && [ "${PY_MINOR}" -lt 10 ]; }; then
+    echo "ERROR: 需要 Python 3.10+，当前宿主机版本为 Python ${PY_VER}。" >&2
+    exit 1
+fi
+
+exit 0

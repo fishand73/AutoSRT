@@ -1,0 +1,196 @@
+#!/bin/bash
+set -euo pipefail
+
+# AutoSRT for fnOS - Main Lifecycle Controller (Pure Host Native Python + Unified Gateway Unix Socket)
+APP_NAME="autosrt"
+APP_DEST="${TRIM_APPDEST:-$(cd "$(dirname "$0")/.." && pwd)/app}"
+PKG_VAR="${TRIM_PKGVAR:-/tmp/${APP_NAME}_var}"
+PKG_ETC="${TRIM_PKGETC:-${PKG_VAR}/etc}"
+PKG_TMP="${TRIM_PKGTMP:-${PKG_VAR}/tmp}"
+SERVER_DIR="${APP_DEST}/server"
+VENV_DIR="${PKG_VAR}/venv"
+LOG_DIR="${PKG_VAR}/logs"
+PID_FILE="${PKG_VAR}/autosrt.pid"
+LOG_FILE="${LOG_DIR}/service.log"
+SOCK_FILE="${APP_DEST}/app.sock"
+
+mkdir -p "${PKG_VAR}" "${PKG_ETC}" "${PKG_TMP}" "${LOG_DIR}"
+
+log() {
+    printf '[%s] [cmd/main] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "${LOG_FILE}"
+}
+
+detect_python() {
+    if [ -x "${VENV_DIR}/bin/python3" ]; then
+        echo "${VENV_DIR}/bin/python3"
+    elif [ -x "${VENV_DIR}/bin/python" ]; then
+        echo "${VENV_DIR}/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+        command -v python3
+    else
+        echo ""
+    fi
+}
+
+is_running() {
+    if [ -f "${PID_FILE}" ]; then
+        local pid
+        pid="$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')"
+        if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+ensure_runtime_env() {
+    export PATH="/usr/trim/bin:/usr/local/bin:/usr/bin:/bin:${VENV_DIR}/bin:${PATH:-}"
+    export PYTHONUNBUFFERED=1
+    export PYTHONDONTWRITEBYTECODE=1
+    export AUTOSRT_APP_DEST="${APP_DEST}"
+    export AUTOSRT_DATA_DIR="${PKG_VAR}"
+    export AUTOSRT_CONFIG_DIR="${PKG_ETC}"
+    export AUTOSRT_TMP_DIR="${PKG_TMP}"
+    export AUTOSRT_VENV_DIR="${VENV_DIR}"
+    export AUTOSRT_SHARE_PATHS="${TRIM_DATA_SHARE_PATHS:-}"
+    export AUTOSRT_ACCESSIBLE_PATHS="${TRIM_DATA_ACCESSIBLE_PATHS:-}"
+    export AUTOSRT_GATEWAY_PREFIX="/app/autosrt"
+    export AUTOSRT_FNOS_ENV="1"
+
+    # Intel N100 (4C4T) CPU thread hygiene defaults
+    export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+    export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-4}"
+    export MKL_NUM_THREADS="${MKL_NUM_THREADS:-4}"
+    export NUMEXPR_NUM_THREADS="${NUMEXPR_NUM_THREADS:-4}"
+}
+
+start_service() {
+    if is_running; then
+        log "AutoSRT is already running (PID $(cat "${PID_FILE}"))."
+        return 0
+    fi
+
+    ensure_runtime_env
+
+    # If venv was not created during install, try bootstrap
+    if [ ! -x "${VENV_DIR}/bin/python3" ] && [ -f "$(dirname "$0")/install_callback" ]; then
+        log "Python venv not found at ${VENV_DIR}, attempting runtime bootstrap..."
+        bash "$(dirname "$0")/install_callback" >> "${LOG_FILE}" 2>&1 || true
+    fi
+
+    local py_bin
+    py_bin="$(detect_python)"
+    if [ -z "${py_bin}" ]; then
+        log "ERROR: python3 runtime not found on host."
+        exit 1
+    fi
+
+    # Persist current fnOS authorized/share paths for dynamic live discovery
+    python3 - "${PKG_ETC}/fnos_paths.json" <<'PYEOF' 2>/dev/null || true
+import json, os, sys
+from datetime import datetime, timezone
+from pathlib import Path
+out_path = Path(sys.argv[1])
+def split_paths(raw: str):
+    return [p.strip() for p in (raw or "").split(":") if p.strip()]
+accessible = split_paths(os.environ.get("TRIM_DATA_ACCESSIBLE_PATHS", ""))
+shares = split_paths(os.environ.get("TRIM_DATA_SHARE_PATHS", ""))
+extra_trim = {
+    k: v for k, v in os.environ.items()
+    if k.startswith("TRIM_") and ("PATH" in k or "DIR" in k or "SHARE" in k or "ACCESS" in k)
+}
+payload = {
+    "accessible_paths": accessible,
+    "share_paths": shares,
+    "trim_env": extra_trim,
+    "source": "cmd/main",
+    "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+tmp = out_path.with_suffix(".json.tmp")
+tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+os.replace(tmp, out_path)
+PYEOF
+
+    rm -f "${SOCK_FILE}"
+    export PYTHONPATH="${SERVER_DIR}:${PKG_VAR}/site-packages:${PYTHONPATH:-}"
+
+    log "Starting AutoSRT service via fnOS Unified Gateway socket ${SOCK_FILE} (accessible=${TRIM_DATA_ACCESSIBLE_PATHS:-<empty>})..."
+    cd "${SERVER_DIR}"
+    nohup "${py_bin}" -m autosrt --uds "${SOCK_FILE}" --gateway-prefix "/app/autosrt" >> "${LOG_FILE}" 2>&1 &
+    local pid=$!
+    printf "%s" "${pid}" > "${PID_FILE}"
+
+    # Wait briefly to verify process stays alive and socket is created
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        if ! kill -0 "${pid}" 2>/dev/null; then
+            log "ERROR: AutoSRT exited unexpectedly during startup. Check ${LOG_FILE}."
+            rm -f "${PID_FILE}" "${SOCK_FILE}"
+            exit 1
+        fi
+        if [ -S "${SOCK_FILE}" ]; then
+            chmod 666 "${SOCK_FILE}" 2>/dev/null || true
+            log "AutoSRT started successfully (PID ${pid}, UDS ${SOCK_FILE})."
+            return 0
+        fi
+        sleep 0.5
+    done
+
+    log "AutoSRT process running (PID ${pid}), waiting for socket initialization."
+}
+
+stop_service() {
+    if ! is_running; then
+        rm -f "${PID_FILE}" "${SOCK_FILE}"
+        log "AutoSRT is not running."
+        return 0
+    fi
+
+    local pid
+    pid="$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')"
+    log "Stopping AutoSRT (PID ${pid})..."
+    kill -TERM "${pid}" 2>/dev/null || true
+
+    local i
+    for i in $(seq 1 20); do
+        if ! kill -0 "${pid}" 2>/dev/null; then
+            rm -f "${PID_FILE}" "${SOCK_FILE}"
+            log "AutoSRT stopped gracefully."
+            return 0
+        fi
+        sleep 0.5
+    done
+
+    log "AutoSRT did not exit in 10s, sending SIGKILL..."
+    kill -KILL "${pid}" 2>/dev/null || true
+    rm -f "${PID_FILE}" "${SOCK_FILE}"
+}
+
+status_service() {
+    if is_running; then
+        exit 0
+    else
+        rm -f "${PID_FILE}"
+        exit 3
+    fi
+}
+
+case "${1:-}" in
+    start)
+        start_service
+        ;;
+    stop)
+        stop_service
+        ;;
+    restart)
+        stop_service
+        start_service
+        ;;
+    status)
+        status_service
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

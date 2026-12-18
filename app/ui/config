@@ -1,0 +1,15 @@
+{
+  ".url": {
+    "autosrt.Application": {
+      "title": "AutoSRT 智能字幕",
+      "desc": "本地离线 ASR 识别与两段式大模型影视字幕翻译",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/autosrt",
+      "gatewaySocket": "app.sock",
+      "url": "/app/autosrt/",
+      "allUsers": true
+    }
+  }
+}
