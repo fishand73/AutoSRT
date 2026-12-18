@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.2 (2026-12-18) — 火山豆包 Seed 2.0 Mini 原生适配与单源思考快捷切换
+
+### 新增与优化
+- **火山方舟 / 豆包 Seed 2.0 Mini 原生适配**：自动识别 `volces.com` / `doubao` / `seed-2` 传入 `thinking: {"type": "disabled"}`（省去高额思考输出 token 并提速），并在设置页新增 **「+ 豆包 Seed 2.0 Mini」** 一键预设。
+- **火山方舟内容拦截秒级故障转移**：自动识别 `InputTextRiskDetection` / `SensitiveContent` / `ContentSecurityDetection` 等火山风控错误，触发时零重试直接无缝切换至备用 Provider。
+- **每个 Provider 卡片支持一键切换 `关思考 / 允思考`**：在收起的 Provider 卡片上直观展示并可单点切换 `disable_thinking` 状态，展开编辑面板中同样保留清晰开关。
+
 ## v1.2.1 (2026-12-18) — 根治升级后浏览器 JS 模块缓存与主用按钮提示
 
 ### 修复

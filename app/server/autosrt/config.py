@@ -134,6 +134,8 @@ def _guess_provider_display_name(provider: str, base_url: str, model: str) -> st
         return "Google Gemini"
     if "bigmodel.cn" in base or m.startswith("glm"):
         return "智谱 GLM"
+    if "volces.com" in base or "bytepluses.com" in base or "doubao" in m or "seed-2" in m:
+        return "火山豆包"
     if "modelscope.cn" in base:
         return "魔搭 ModelScope"
     if "deepseek.com" in base or m.startswith("deepseek"):

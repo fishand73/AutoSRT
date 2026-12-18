@@ -86,6 +86,12 @@ def test_normalize_gemini_and_json_extract():
     assert build_disable_thinking_patch("https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash") == {
         "thinking": {"type": "disabled"}
     }
+    assert build_disable_thinking_patch("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2.0-mini") == {
+        "thinking": {"type": "disabled"}
+    }
+    assert build_disable_thinking_patch("https://ark.cn-beijing.volces.com/api/v3", "ep-20261218-demo") == {
+        "thinking": {"type": "disabled"}
+    }
     assert build_disable_thinking_patch("https://api-inference.modelscope.cn/v1", "Qwen/Qwen3.5-27B") == {
         "enable_thinking": False
     }

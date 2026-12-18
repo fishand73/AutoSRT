@@ -47,7 +47,14 @@ def build_disable_thinking_patch(base_url: str, model: str) -> dict[str, Any]:
     """Return provider-appropriate request parameters to disable slow reasoning mode during translation."""
     base = (base_url or "").lower()
     m = (model or "").strip().lower()
-    if "bigmodel.cn" in base or m.startswith(("glm-4.5", "glm-4.6", "glm-4.7", "glm-z")):
+    if (
+        "bigmodel.cn" in base
+        or "volces.com" in base
+        or "bytepluses.com" in base
+        or m.startswith(("glm-4.5", "glm-4.6", "glm-4.7", "glm-z", "doubao"))
+        or "seed-2" in m
+        or "seed-1.6" in m
+    ):
         return {"thinking": {"type": "disabled"}}
     if (
         "qwen3" in m
@@ -81,6 +88,10 @@ def _is_content_filter_error(exc: Exception) -> bool:
         or 'code":"1301' in msg
         or "content_filter" in msg
         or "prohibited_content" in msg
+        or "sensitivecontent" in msg
+        or "inputtextriskdetection" in msg
+        or "outputtextrisk" in msg
+        or "contentsecuritydetection" in msg
         or "敏感内容" in msg
         or "不安全" in msg
     )
@@ -420,7 +431,16 @@ class LlmClient:
             if resp.status_code in (401, 402, 403):
                 raise LlmAuthOrQuotaError(f"HTTP {resp.status_code}: {resp.text[:400]}")
 
-            if '"1301"' in resp.text or "content_filter" in resp.text.lower() or "敏感内容" in resp.text:
+            body_check = resp.text.lower()
+            if (
+                '"1301"' in resp.text
+                or "content_filter" in body_check
+                or "sensitivecontent" in body_check
+                or "inputtextriskdetection" in body_check
+                or "outputtextrisk" in body_check
+                or "contentsecuritydetection" in body_check
+                or "敏感内容" in resp.text
+            ):
                 raise LlmContentFilterError(f"HTTP {resp.status_code}: {resp.text[:400]}")
 
             if resp.status_code >= 400:

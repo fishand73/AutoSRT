@@ -38,6 +38,16 @@ const LLM_PRESETS = {
     request_timeout_s: 150,
     disable_thinking: true,
   },
+  doubao_mini: {
+    name: '豆包 Seed 2.0 Mini',
+    provider: 'openai_compatible',
+    base_url: 'https://ark.cn-beijing.volces.com/api/v3',
+    glossary_model: 'doubao-seed-2.0-mini',
+    translate_model: 'doubao-seed-2.0-mini',
+    max_concurrency: 4,
+    request_timeout_s: 120,
+    disable_thinking: true,
+  },
   deepseek: {
     name: 'DeepSeek Flash',
     provider: 'openai_compatible',
@@ -353,6 +363,23 @@ export function renderSettings(container, actions) {
     });
   });
 
+  container.querySelectorAll('[data-p-thinking]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncOpenProviderEditor(container);
+      if (!draft) return;
+      const pid = btn.dataset.pThinking;
+      const item = draft.providers.find((p) => p.id === pid);
+      if (!item) return;
+      item.disable_thinking = !(item.disable_thinking !== false);
+      draft.dirty = true;
+      renderSettings(container, actions);
+      toast(
+        `已将「${item.name}」设为「${item.disable_thinking ? '关闭思考（极速省钱）' : '允许深度思考'}」，记得点击保存`,
+        'info'
+      );
+    });
+  });
+
   container.querySelectorAll('[data-p-done]').forEach((btn) => {
     btn.addEventListener('click', () => {
       syncOpenProviderEditor(container);
@@ -522,6 +549,7 @@ function renderLlmTab(cfg, draft) {
         <span class="small muted" style="font-weight:600">＋ 添加 Provider 预设：</span>
         <button type="button" class="btn btn-sm btn-secondary" data-add-preset="glm_free">+ 智谱 GLM-4.7-Flash（免费）</button>
         <button type="button" class="btn btn-sm btn-secondary" data-add-preset="modelscope">+ 魔搭 ModelScope（免费）</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="doubao_mini">+ 豆包 Seed 2.0 Mini</button>
         <button type="button" class="btn btn-sm btn-secondary" data-add-preset="deepseek">+ DeepSeek Flash</button>
         <button type="button" class="btn btn-sm btn-secondary" data-add-preset="glm_flash">+ 智谱 GLM-5.3-Flash</button>
         <button type="button" class="btn btn-sm btn-secondary" data-add-preset="gemini">+ Gemini 4 Hydrogen</button>
@@ -565,7 +593,7 @@ function renderLlmTab(cfg, draft) {
                       }
                     </div>
                     <div class="small muted" style="margin-top:4px">
-                      ${esc(protoLabel)} · ${esc(modelSummary)} · 并发 ${p.max_concurrency} · 超时 ${p.request_timeout_s}s${p.base_url ? ` · ${esc(p.base_url)}` : ''}
+                      ${esc(protoLabel)} · ${esc(modelSummary)} · 并发 ${p.max_concurrency} · 超时 ${p.request_timeout_s}s · ${p.disable_thinking !== false ? '关思考' : '允思考'}${p.base_url ? ` · ${esc(p.base_url)}` : ''}
                     </div>
                   </div>
                   <div class="provider-actions">
@@ -574,6 +602,7 @@ function renderLlmTab(cfg, draft) {
                         ? '<button type="button" class="btn btn-sm btn-primary" disabled>当前主用</button>'
                         : `<button type="button" class="btn btn-sm btn-secondary" data-p-active="${esc(p.id)}">设为主用</button>`
                     }
+                    <button type="button" class="btn btn-sm btn-ghost" data-p-thinking="${esc(p.id)}" title="点击切换该 Provider 是否关闭深度思考 (disable_thinking)">${p.disable_thinking !== false ? '关思考' : '允思考'}</button>
                     <button type="button" class="btn btn-sm btn-secondary" data-p-test="${esc(p.id)}">测试</button>
                     <button type="button" class="btn btn-sm btn-ghost" data-p-edit="${esc(p.id)}">${isEditing ? '收起' : '编辑'}</button>
                     <button type="button" class="btn btn-sm btn-ghost" data-p-move="${esc(p.id)}:up" ${idx === 0 ? 'disabled' : ''} title="提高备用优先级">↑</button>
@@ -635,8 +664,8 @@ function renderLlmTab(cfg, draft) {
                           <div class="form-field full">
                             <div class="switch-row">
                               <div>
-                                <strong>翻译时关闭深度思考模式（强烈推荐）</strong>
-                                <div class="small muted">自动向 GLM-4.7-Flash / Qwen3.5 等混合推理模型关闭思考过程，大幅提速并防超时</div>
+                                <strong>关闭深度思考模式（disable_thinking，强烈推荐）</strong>
+                                <div class="small muted">勾选后自动向智谱 GLM / 火山豆包 Doubao / 魔搭与硅基 Qwen3/3.5 传入关闭思考参数，大幅提速省费并防超时；取消勾选则允许按模型默认思考模式运行</div>
                               </div>
                               <input type="checkbox" data-pfield="disable_thinking" ${p.disable_thinking !== false ? 'checked' : ''} />
                             </div>
