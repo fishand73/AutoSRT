@@ -13,7 +13,7 @@ from typing import Any, Callable, TypeVar
 import httpx
 from pydantic import BaseModel
 
-from ..config import LlmConfig, NetworkConfig
+from ..config import LlmConfig, LlmProviderProfile, NetworkConfig
 
 
 T = TypeVar("T", bound=BaseModel)
@@ -33,6 +33,14 @@ class LlmRateLimitError(LlmClientError):
     def __init__(self, message: str, retry_after_s: float | None = None) -> None:
         super().__init__(message)
         self.retry_after_s = retry_after_s
+
+
+class LlmContentFilterError(LlmClientError):
+    """Raised on upstream content-moderation block (e.g. Zhipu 1301 / SAFETY); fail fast to backup provider."""
+
+
+class LlmAuthOrQuotaError(LlmClientError):
+    """Raised on HTTP 401/402/403 or exhausted account balance; fail fast and deprioritize provider."""
 
 
 def build_disable_thinking_patch(base_url: str, model: str) -> dict[str, Any]:
@@ -64,6 +72,33 @@ def _parse_retry_after(header_val: str | None) -> float | None:
     return None
 
 
+def _is_content_filter_error(exc: Exception) -> bool:
+    if isinstance(exc, LlmContentFilterError):
+        return True
+    msg = str(exc).lower()
+    return (
+        '"1301"' in msg
+        or 'code":"1301' in msg
+        or "content_filter" in msg
+        or "prohibited_content" in msg
+        or "敏感内容" in msg
+        or "不安全" in msg
+    )
+
+
+def _is_auth_or_quota_error(exc: Exception) -> bool:
+    if isinstance(exc, LlmAuthOrQuotaError):
+        return True
+    msg = str(exc).lower()
+    return (
+        "http 401" in msg
+        or "http 402" in msg
+        or "http 403" in msg
+        or "invalid_api_key" in msg
+        or "insufficient_quota" in msg
+        or "余额不足" in msg
+        or "欠费" in msg
+    )
 def _is_rate_limit_error(exc: Exception) -> bool:
     if isinstance(exc, LlmRateLimitError):
         return True
@@ -161,12 +196,15 @@ class LlmClient:
         temperature: float | None = None,
         log_cb: Callable[[str, str, str], None] | None = None,
         log_stage: str = "translating",
+        has_fallback: bool = False,
     ) -> tuple[T, LlmResponse]:
         """Call configured LLM with structured JSON output and rate-limit-aware retries."""
         self._validate_ready()
         temp = self.cfg.temperature if temperature is None else temperature
         base_attempts = max(1, int(self.cfg.max_retries) + 1)
-        rate_limit_max_attempts = max(base_attempts, 6)
+        if has_fallback:
+            base_attempts = min(base_attempts, 2)
+        rate_limit_max_attempts = 2 if has_fallback else max(base_attempts, 6)
         last_exc: Exception | None = None
         attempt = 0
 
@@ -197,6 +235,16 @@ class LlmClient:
                 raise
             except Exception as exc:
                 last_exc = exc
+                # Fail fast on content moderation or auth/balance errors so failover happens immediately
+                if _is_content_filter_error(exc):
+                    if isinstance(exc, LlmContentFilterError):
+                        raise
+                    raise LlmContentFilterError(str(exc)) from exc
+                if _is_auth_or_quota_error(exc):
+                    if isinstance(exc, LlmAuthOrQuotaError):
+                        raise
+                    raise LlmAuthOrQuotaError(str(exc)) from exc
+
                 is_rl = _is_rate_limit_error(exc)
                 is_timeout = isinstance(exc, (httpx.TimeoutException, TimeoutError)) or "timed out" in str(exc).lower()
                 max_for_this = rate_limit_max_attempts if is_rl else base_attempts
@@ -206,7 +254,7 @@ class LlmClient:
                 if is_rl:
                     retry_after = exc.retry_after_s if isinstance(exc, LlmRateLimitError) else None
                     # Progressive cooldown for 429 / Zhipu 1302 (10s, 20s, 35s, 50s, 65s)
-                    default_wait = min(65.0, 10.0 * (1.65 ** (attempt - 1)))
+                    default_wait = min(65.0, (8.0 if has_fallback else 10.0) * (1.65 ** (attempt - 1)))
                     backoff = (retry_after if retry_after is not None else default_wait) + random.uniform(0.5, 2.5)
                     self._extend_cooldown(backoff)
                 elif is_timeout:
@@ -369,6 +417,12 @@ class LlmClient:
                     retry_after_s=retry_after,
                 )
 
+            if resp.status_code in (401, 402, 403):
+                raise LlmAuthOrQuotaError(f"HTTP {resp.status_code}: {resp.text[:400]}")
+
+            if '"1301"' in resp.text or "content_filter" in resp.text.lower() or "敏感内容" in resp.text:
+                raise LlmContentFilterError(f"HTTP {resp.status_code}: {resp.text[:400]}")
+
             if resp.status_code >= 400:
                 raise LlmClientError(f"HTTP {resp.status_code}: {resp.text[:400]}")
 
@@ -415,3 +469,105 @@ class LlmClient:
             "latency_ms": resp.latency_ms,
             "provider": self.cfg.provider,
         }
+
+
+class MultiProviderLlmRouter:
+    """
+    Routes structured-JSON LLM calls across multiple configured LlmProviderProfile entries with:
+      - Separate Pass 1 / Pass 2 candidate resolution
+      - Independent per-provider LlmClient instances & cooldown timers
+      - Fast automatic failover on HTTP 429/1302 rate-limit, 1301 content moderation, 401/402/403 quota errors, or timeout
+    """
+
+    def __init__(
+        self,
+        llm_cfg: LlmConfig,
+        network_cfg: NetworkConfig | None = None,
+        *,
+        client_factory: Callable[[LlmProviderProfile], LlmClient] | None = None,
+    ) -> None:
+        self.cfg = llm_cfg
+        self.network_cfg = network_cfg or NetworkConfig()
+        self._client_factory = client_factory
+        self._clients: dict[str, LlmClient] = {}
+        self._deprioritized_ids: set[str] = set()
+
+    def _get_client(self, profile: LlmProviderProfile) -> LlmClient:
+        client = self._clients.get(profile.id)
+        if client is None:
+            if self._client_factory is not None:
+                client = self._client_factory(profile)
+            else:
+                client = LlmClient(profile.to_llm_config(self.cfg), self.network_cfg)
+            self._clients[profile.id] = client
+        return client
+
+    def resolve_model(self, profile: LlmProviderProfile, stage: str) -> str:
+        raw = profile.glossary_model if stage == "pass1" else profile.translate_model
+        raw = (raw or profile.translate_model or profile.glossary_model or "").strip()
+        if profile.provider == "gemini":
+            return normalize_gemini_model(raw)
+        return raw or "deepseek-flash"
+
+    def ordered_candidates(self, stage: str) -> list[LlmProviderProfile]:
+        candidates = self.cfg.resolve_candidate_providers("pass1" if stage == "pass1" else "pass2")
+        if not candidates:
+            return []
+        healthy = [p for p in candidates if p.id not in self._deprioritized_ids]
+        deprioritized = [p for p in candidates if p.id in self._deprioritized_ids]
+        return healthy + deprioritized
+
+    async def complete_json_routed(
+        self,
+        *,
+        stage: str,
+        system_prompt: str,
+        user_prompt: str,
+        schema_model: type[T],
+        temperature: float | None = None,
+        log_cb: Callable[[str, str, str], None] | None = None,
+        log_stage: str = "translating",
+    ) -> tuple[T, LlmResponse, LlmProviderProfile]:
+        candidates = self.ordered_candidates(stage)
+        if not candidates:
+            raise LlmClientError("尚未配置可用的 LLM Provider，请前往「系统设置 -> 两段式 AI 翻译」添加并启用至少一个提供商")
+
+        errors: list[str] = []
+        total = len(candidates)
+
+        for idx, profile in enumerate(candidates):
+            has_next = idx + 1 < total
+            model = self.resolve_model(profile, stage)
+            client = self._get_client(profile)
+            try:
+                parsed, resp = await client.complete_json(
+                    model=model,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    schema_model=schema_model,
+                    temperature=temperature,
+                    log_cb=log_cb,
+                    log_stage=log_stage,
+                    has_fallback=has_next,
+                )
+                return parsed, resp, profile
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if _is_auth_or_quota_error(exc):
+                    self._deprioritized_ids.add(profile.id)
+                brief = str(exc)[:180]
+                errors.append(f"[{profile.name}/{model}] {brief}")
+                if has_next:
+                    nxt = candidates[idx + 1]
+                    nxt_model = self.resolve_model(nxt, stage)
+                    if log_cb:
+                        log_cb(
+                            "WARN",
+                            log_stage,
+                            f"Provider「{profile.name}」({model}) 失败（{brief}），自动切换至备用「{nxt.name}」({nxt_model})...",
+                        )
+                    continue
+                break
+
+        raise LlmClientError("所有配置的 LLM Provider 均调用失败: " + " | ".join(errors))

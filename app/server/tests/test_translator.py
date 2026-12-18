@@ -3,12 +3,15 @@
 import json
 import pytest
 
-from autosrt.config import AppConfig
+from autosrt.config import AppConfig, LlmProviderProfile
 from autosrt.media.srt import SubtitleCue
 from autosrt.translator.llm_client import (
+    LlmAuthOrQuotaError,
     LlmClient,
+    LlmContentFilterError,
     LlmRateLimitError,
     LlmResponse,
+    MultiProviderLlmRouter,
     build_disable_thinking_patch,
     extract_json_text,
     normalize_gemini_model,
@@ -125,6 +128,116 @@ async def test_llm_client_rate_limit_retry_and_log():
     assert calls == 2
     assert parsed.translations[0].text == "你好"
     assert len(logs) == 1 and "1302" in logs[0][2]
+
+
+@pytest.mark.asyncio
+async def test_multi_provider_router_failover_and_pass1_routing():
+    cfg = AppConfig()
+    cfg.llm.providers = [
+        LlmProviderProfile(
+            id="p_glm",
+            name="智谱免费",
+            provider="openai_compatible",
+            base_url="https://open.bigmodel.cn/api/paas/v4",
+            api_key="key-glm",
+            glossary_model="glm-4.7-flash",
+            translate_model="glm-4.7-flash",
+            max_concurrency=1,
+            priority=10,
+        ),
+        LlmProviderProfile(
+            id="p_ms",
+            name="魔搭备用",
+            provider="openai_compatible",
+            base_url="https://api-inference.modelscope.cn/v1",
+            api_key="key-ms",
+            glossary_model="Qwen/Qwen3.5-27B",
+            translate_model="Qwen/Qwen3.5-27B",
+            max_concurrency=2,
+            priority=20,
+        ),
+    ]
+    cfg.llm.active_provider_id = "p_glm"
+    cfg.llm.pass1_provider_id = "p_ms"
+    cfg.llm.fallback_enabled = True
+    cfg.llm.ensure_providers_normalized()
+
+    invoked: list[tuple[str, str]] = []
+
+    class _StubClient:
+        def __init__(self, profile: LlmProviderProfile, mode: str) -> None:
+            self.profile = profile
+            self.mode = mode
+
+        async def complete_json(self, *, model, schema_model, **kwargs):
+            invoked.append((self.profile.id, model))
+            if self.mode == "content_block":
+                raise LlmContentFilterError('HTTP 400: {"error":{"code":"1301","message":"敏感内容"}}')
+            if self.mode == "auth_error":
+                raise LlmAuthOrQuotaError("HTTP 402: insufficient_quota")
+            if schema_model is GlossaryResult:
+                g = GlossaryResult(synopsis="测试剧情", glossary=[])
+                return g, LlmResponse(raw_text=g.model_dump_json(), model=model, latency_ms=10)
+            res = ChunkTranslationResult(translations=[TranslatedLine(id=1, text="测试译文")])
+            return res, LlmResponse(raw_text=res.model_dump_json(), model=model, latency_ms=15)
+
+    # 1. Pass 1 pinned to p_ms succeeds directly; Pass 2 primary p_glm hits 1301 and fails over to p_ms
+    modes = {"p_glm": "content_block", "p_ms": "ok"}
+    router = MultiProviderLlmRouter(
+        cfg.llm,
+        cfg.network,
+        client_factory=lambda prof: _StubClient(prof, modes[prof.id]),  # type: ignore[arg-type]
+    )
+
+    logs: list[str] = []
+    g_res, _, g_prof = await router.complete_json_routed(
+        stage="pass1",
+        system_prompt="s",
+        user_prompt="u",
+        schema_model=GlossaryResult,
+        log_cb=lambda lv, st, msg: logs.append(msg),
+        log_stage="glossary",
+    )
+    assert g_prof.id == "p_ms"
+    assert g_res.synopsis == "测试剧情"
+
+    c_res, _, c_prof = await router.complete_json_routed(
+        stage="pass2",
+        system_prompt="s",
+        user_prompt="u",
+        schema_model=ChunkTranslationResult,
+        log_cb=lambda lv, st, msg: logs.append(msg),
+        log_stage="translating",
+    )
+    assert c_prof.id == "p_ms"
+    assert c_res.translations[0].text == "测试译文"
+    assert invoked == [
+        ("p_ms", "Qwen/Qwen3.5-27B"),
+        ("p_glm", "glm-4.7-flash"),
+        ("p_ms", "Qwen/Qwen3.5-27B"),
+    ]
+    assert any("自动切换至备用" in m for m in logs)
+
+    # 2. Auth/quota error deprioritizes p_glm so subsequent calls go straight to p_ms
+    invoked.clear()
+    modes["p_glm"] = "auth_error"
+    router2 = MultiProviderLlmRouter(
+        cfg.llm,
+        cfg.network,
+        client_factory=lambda prof: _StubClient(prof, modes[prof.id]),  # type: ignore[arg-type]
+    )
+    await router2.complete_json_routed(
+        stage="pass2", system_prompt="s", user_prompt="u", schema_model=ChunkTranslationResult
+    )
+    await router2.complete_json_routed(
+        stage="pass2", system_prompt="s", user_prompt="u", schema_model=ChunkTranslationResult
+    )
+    # First call tries p_glm -> fails over to p_ms; second call skips p_glm directly!
+    assert invoked == [
+        ("p_glm", "glm-4.7-flash"),
+        ("p_ms", "Qwen/Qwen3.5-27B"),
+        ("p_ms", "Qwen/Qwen3.5-27B"),
+    ]
 
 
 @pytest.mark.asyncio

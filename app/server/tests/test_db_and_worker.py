@@ -64,6 +64,92 @@ def test_fastapi_endpoints_smoke(tmp_path: Path, monkeypatch):
         assert llm_pub["api_key"] == ""
         assert "secret" not in llm_pub["api_key_masked"]
 
+        # Multi-provider pool creation & independent API key preservation
+        mp_upd = client.put(
+            "/api/settings",
+            json={
+                "llm": {
+                    "active_provider_id": "p_glm",
+                    "pass1_provider_id": "p_ms",
+                    "fallback_enabled": True,
+                    "providers": [
+                        {
+                            "id": "p_glm",
+                            "name": "智谱免费",
+                            "enabled": True,
+                            "provider": "openai_compatible",
+                            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+                            "api_key": "glm-secret-11112222",
+                            "glossary_model": "glm-4.7-flash",
+                            "translate_model": "glm-4.7-flash",
+                            "max_concurrency": 1,
+                            "priority": 10,
+                        },
+                        {
+                            "id": "p_ms",
+                            "name": "魔搭备用",
+                            "enabled": True,
+                            "provider": "openai_compatible",
+                            "base_url": "https://api-inference.modelscope.cn/v1",
+                            "api_key": "ms-secret-33334444",
+                            "glossary_model": "Qwen/Qwen3.5-27B",
+                            "translate_model": "Qwen/Qwen3.5-27B",
+                            "max_concurrency": 2,
+                            "priority": 20,
+                        },
+                    ],
+                }
+            },
+        )
+        assert mp_upd.status_code == 200
+        mp_llm = mp_upd.json()["config"]["llm"]
+        assert len(mp_llm["providers"]) == 2
+        assert mp_llm["providers"][0]["has_api_key"] is True
+        assert mp_llm["providers"][0]["api_key"] == ""
+        assert mp_llm["providers"][1]["has_api_key"] is True
+        assert mp_llm["providers"][1]["api_key"] == ""
+        assert mp_llm["has_any_ready_provider"] is True
+
+        # Updating provider list with blank api_key must preserve saved keys for every provider
+        mp_upd2 = client.put(
+            "/api/settings",
+            json={
+                "llm": {
+                    "providers": [
+                        {
+                            "id": "p_glm",
+                            "name": "智谱免费",
+                            "enabled": True,
+                            "provider": "openai_compatible",
+                            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+                            "api_key": "",
+                            "glossary_model": "glm-4.7-flash",
+                            "translate_model": "glm-4.7-flash",
+                            "max_concurrency": 1,
+                            "priority": 10,
+                        },
+                        {
+                            "id": "p_ms",
+                            "name": "魔搭备用",
+                            "enabled": True,
+                            "provider": "openai_compatible",
+                            "base_url": "https://api-inference.modelscope.cn/v1",
+                            "api_key": "",
+                            "glossary_model": "Qwen/Qwen3.5-27B",
+                            "translate_model": "Qwen/Qwen3.5-27B",
+                            "max_concurrency": 3,
+                            "priority": 20,
+                        },
+                    ],
+                }
+            },
+        )
+        assert mp_upd2.status_code == 200
+        mp_llm2 = mp_upd2.json()["config"]["llm"]
+        assert mp_llm2["providers"][0]["has_api_key"] is True
+        assert mp_llm2["providers"][1]["has_api_key"] is True
+        assert mp_llm2["providers"][1]["max_concurrency"] == 3
+
         models_resp = client.get("/api/models")
         assert models_resp.status_code == 200
         ids = {m["id"] for m in models_resp.json()["models"]}

@@ -251,6 +251,9 @@ const actions = {
     try {
       const res = await api.updateSettings(patch);
       store.settings = res.config;
+      if (patch?.llm) {
+        store.llmDraft = null;
+      }
       if (store.system) {
         store.system.watcher = res.watcher;
         store.system.worker = res.worker;
@@ -265,9 +268,13 @@ const actions = {
 
   async testLlm(payload) {
     try {
-      toast('正在测试 LLM 接口连通性与 JSON 输出...', 'info');
-      const res = await api.testLlm(payload);
-      toast(`连接成功！模型 ${res.model} · 延迟 ${res.latency_ms}ms · 回复：${res.reply}`, 'success');
+      const tag = payload?._label ? `「${payload._label}」` : '';
+      toast(`正在测试${tag}接口连通性与 JSON 输出...`, 'info');
+      const body = { ...payload };
+      delete body._label;
+      const res = await api.testLlm(body);
+      const who = res.provider_name || payload?._label || res.provider;
+      toast(`连接成功！${who} (${res.model}) · 延迟 ${res.latency_ms}ms · 回复：${res.reply}`, 'success');
     } catch (err) {
       toast(`连通性测试失败: ${err.message}`, 'error');
     }

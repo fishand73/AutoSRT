@@ -486,7 +486,7 @@ class TaskWorkerManager:
             source_is_zh = detected_lang.lower() in ("zh", "zho", "chi", "yue", "cmn")
             should_translate = (
                 cfg.llm.enabled
-                and (bool(cfg.llm.api_key.strip()) or (cfg.llm.provider == "openai_compatible" and bool(cfg.llm.base_url.strip())))
+                and cfg.llm.has_any_ready_provider()
                 and not (source_is_zh and cfg.llm.skip_translation_if_source_is_zh and not retranslate_only)
             )
 
@@ -519,13 +519,14 @@ class TaskWorkerManager:
                 def _trans_log(level: str, stage: str, msg: str) -> None:
                     self._log(task_id, level, stage, msg)
 
+                active_prof = cfg.llm.get_active_provider()
                 self._update(
                     task_id,
                     status="glossary",
                     stage_label="正在执行第一遍全局剧情与专有名词建表...",
                     progress=63.0,
-                    llm_provider=cfg.llm.provider,
-                    llm_model=cfg.llm.translate_model,
+                    llm_provider=active_prof.name if active_prof else cfg.llm.provider,
+                    llm_model=active_prof.translate_model if active_prof else cfg.llm.translate_model,
                 )
 
                 def _on_glossary_ready(g: GlossaryResult) -> None:
@@ -551,6 +552,7 @@ class TaskWorkerManager:
                 self._update(
                     task_id,
                     glossary_json=glossary_obj.model_dump(mode="json"),
+                    llm_provider=outcome.provider_used or cfg.llm.provider,
                     llm_model=outcome.model_used,
                     prompt_tokens=outcome.prompt_tokens,
                     completion_tokens=outcome.completion_tokens,

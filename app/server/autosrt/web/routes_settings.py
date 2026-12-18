@@ -21,6 +21,7 @@ def _get_services(request: Request) -> AppServices:
 
 
 class LlmTestRequest(BaseModel):
+    provider_id: str | None = None
     provider: str | None = None
     api_key: str | None = None
     base_url: str | None = None
@@ -57,12 +58,20 @@ async def update_settings(request: Request, patch: dict[str, Any]) -> dict[str, 
 async def test_llm_connection(request: Request, body: LlmTestRequest) -> dict[str, Any]:
     svc = _get_services(request)
     cfg = svc.config_manager.get()
-    merged_llm = cfg.llm.model_dump(mode="json")
+    cfg.llm.ensure_providers_normalized()
+
+    profile = cfg.llm.get_provider(body.provider_id) if body.provider_id else cfg.llm.get_active_provider()
+    base_llm = profile.to_llm_config(cfg.llm) if profile is not None else cfg.llm
+    merged_llm = base_llm.model_dump(mode="json")
+    profile_name = profile.name if profile is not None else ""
 
     if body.provider:
         merged_llm["provider"] = body.provider
     if body.api_key:
         merged_llm["api_key"] = body.api_key
+    elif body.provider_id and profile is None:
+        # Testing a brand-new unsaved provider without an existing saved key
+        merged_llm["api_key"] = ""
     if body.base_url is not None:
         merged_llm["base_url"] = body.base_url
     if body.translate_model:
@@ -75,7 +84,10 @@ async def test_llm_connection(request: Request, body: LlmTestRequest) -> dict[st
     test_cfg = LlmConfig.model_validate(merged_llm)
     client = LlmClient(test_cfg, cfg.network)
     try:
-        return await client.test_connection()
+        res = await client.test_connection()
+        if profile_name:
+            res["provider_name"] = profile_name
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

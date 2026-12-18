@@ -51,7 +51,7 @@ flowchart LR
 - **Pass 1 全局建表**：压缩全片 `.orig.srt`，并自动读取同级 Emby / Jellyfin / 飞牛影视 `.nfo` 片名与演员表，一次性交给大模型提取 **剧情梗概 + 译风指导 + 角色名/地名/专有名词统一对照表**。
 - **Pass 2 带表分块并发翻译**：按每 50–80 句一块并发调用 API，注入全局术语表 + **前 5 句历史上下文**，强制结构化 JSON 对齐时间轴序号；内置 `<think>` 思考标签剥离、容错解析与**漏句自动自愈补译**。
 - **可视化人工微调与一键仅重译**：任务详情抽屉支持实时日志（SSE）、在线编辑全局名词表后一键「仅重译」（跳过 ASR 省时省算力）、双栏字幕对照微调并原子回写视频同级目录。
-- **多模型生态一键预设**：内置智谱 `GLM-4.7-Flash`（免费）、`GLM-5.3-Flash`、魔搭 `ModelScope`（免费）、`DeepSeek Flash`、Google `Gemini 4 Hydrogen` / `Gemini 3.5 Flash-Lite`、硅基流动、OpenRouter 与本地 Ollama 预设。
+- **多 LLM Provider 池与自动故障转移（Auto-Failover）**：支持同时配置多个模型提供商（智谱 `GLM-4.7-Flash` 免费、魔搭 `ModelScope` 免费、`DeepSeek Flash`、`Gemini 4 Hydrogen`、硅基流动、OpenRouter、本地 Ollama 等），每个源独立保存 API Key、模型、并发数与思考开关；支持为 Pass 1 单独指定建表 Provider，并在主源触发限流（429/1302）、敏感拦截（1301）、额度耗尽或超时时按优先级自动切换备用源无缝续翻。
 
 ---
 

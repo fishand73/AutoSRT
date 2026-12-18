@@ -41,10 +41,10 @@ export function renderDashboard(container, actions) {
       route: 'models',
     });
   }
-  if (cfg && cfg.llm?.enabled && !cfg.llm?.has_api_key && cfg.llm?.provider === 'gemini') {
+  if (cfg && cfg.llm?.enabled && !cfg.llm?.has_any_ready_provider) {
     alerts.push({
       cls: 'alert-info',
-      msg: '尚未填写翻译大模型 API Key：当前仅会生成 .orig.srt 原文字幕。填写 Gemini / DeepSeek API Key 即可解锁两段式精准翻译。',
+      msg: '尚未配置可用的翻译大模型 Provider：当前仅会生成 .orig.srt 原文字幕。前往「系统设置」添加一个或多个免费/低价模型即可解锁两段式精准翻译。',
       btn: '配置大模型',
       route: 'settings',
     });

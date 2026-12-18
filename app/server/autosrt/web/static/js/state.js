@@ -12,6 +12,8 @@ export const store = {
   selectedLibraryDir: '',
   libraryInspect: null,
   settingsTab: 'asr',
+  llmDraft: null,
+  editingProviderId: null,
   activeDrawerTaskId: null,
   activeDrawerTab: 'logs',
   drawerDetail: null,

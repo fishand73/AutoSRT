@@ -8,86 +8,180 @@ const TABS = [
 ];
 
 const LLM_PRESETS = {
-  gemini: {
-    provider: 'gemini',
-    base_url: '',
-    glossary_model: 'gemini-4-hydrogen',
-    translate_model: 'gemini-4-hydrogen',
-  },
-  gemini_lite: {
-    provider: 'gemini',
-    base_url: '',
-    glossary_model: 'gemini-4-hydrogen',
-    translate_model: 'gemini-3.5-flash-lite',
-  },
   glm_free: {
-    label: '智谱 GLM-4.7-Flash（免费）',
+    name: '智谱 GLM-4.7-Flash（免费）',
     provider: 'openai_compatible',
     base_url: 'https://open.bigmodel.cn/api/paas/v4',
     glossary_model: 'glm-4.7-flash',
     translate_model: 'glm-4.7-flash',
-    chunk_size: 50,
     max_concurrency: 1,
     request_timeout_s: 120,
     disable_thinking: true,
   },
   glm_flash: {
-    label: '智谱 GLM-5.3-Flash（低价高配）',
+    name: '智谱 GLM-5.3-Flash',
     provider: 'openai_compatible',
     base_url: 'https://open.bigmodel.cn/api/paas/v4',
     glossary_model: 'glm-5.3-flash',
     translate_model: 'glm-5.3-flash',
-    chunk_size: 60,
     max_concurrency: 4,
     request_timeout_s: 120,
-  },
-  deepseek: {
-    label: 'DeepSeek 官方（deepseek-flash）',
-    provider: 'openai_compatible',
-    base_url: 'https://api.deepseek.com/v1',
-    glossary_model: 'deepseek-flash',
-    translate_model: 'deepseek-flash',
-    chunk_size: 60,
-    max_concurrency: 4,
-    request_timeout_s: 120,
-  },
-  siliconflow: {
-    label: '硅基流动（Qwen3.5-4B 免费）',
-    provider: 'openai_compatible',
-    base_url: 'https://api.siliconflow.cn/v1',
-    glossary_model: 'Qwen/Qwen3.5-4B',
-    translate_model: 'Qwen/Qwen3.5-4B',
-    chunk_size: 40,
-    max_concurrency: 2,
-    request_timeout_s: 150,
+    disable_thinking: true,
   },
   modelscope: {
-    label: '魔搭 ModelScope（Qwen3.5-27B 免费）',
+    name: '魔搭 ModelScope（免费）',
     provider: 'openai_compatible',
     base_url: 'https://api-inference.modelscope.cn/v1',
     glossary_model: 'Qwen/Qwen3.5-27B',
     translate_model: 'Qwen/Qwen3.5-27B',
-    chunk_size: 50,
     max_concurrency: 2,
     request_timeout_s: 150,
+    disable_thinking: true,
+  },
+  deepseek: {
+    name: 'DeepSeek Flash',
+    provider: 'openai_compatible',
+    base_url: 'https://api.deepseek.com/v1',
+    glossary_model: 'deepseek-flash',
+    translate_model: 'deepseek-flash',
+    max_concurrency: 4,
+    request_timeout_s: 120,
+    disable_thinking: true,
+  },
+  gemini: {
+    name: 'Gemini 4 Hydrogen',
+    provider: 'gemini',
+    base_url: '',
+    glossary_model: 'gemini-4-hydrogen',
+    translate_model: 'gemini-4-hydrogen',
+    max_concurrency: 2,
+    request_timeout_s: 120,
+    disable_thinking: true,
+  },
+  gemini_lite: {
+    name: 'Gemini 建表 + 3.5 Lite 译',
+    provider: 'gemini',
+    base_url: '',
+    glossary_model: 'gemini-4-hydrogen',
+    translate_model: 'gemini-3.5-flash-lite',
+    max_concurrency: 3,
+    request_timeout_s: 120,
+    disable_thinking: true,
+  },
+  siliconflow: {
+    name: '硅基流动（Qwen3.5-4B 免费）',
+    provider: 'openai_compatible',
+    base_url: 'https://api.siliconflow.cn/v1',
+    glossary_model: 'Qwen/Qwen3.5-4B',
+    translate_model: 'Qwen/Qwen3.5-4B',
+    max_concurrency: 2,
+    request_timeout_s: 150,
+    disable_thinking: true,
   },
   openrouter: {
-    label: 'OpenRouter（免费路由）',
+    name: 'OpenRouter（免费路由）',
     provider: 'openai_compatible',
     base_url: 'https://openrouter.ai/api/v1',
     glossary_model: 'openrouter/free',
     translate_model: 'openrouter/free',
-    chunk_size: 50,
     max_concurrency: 2,
     request_timeout_s: 150,
+    disable_thinking: true,
   },
   ollama: {
+    name: '本地 Ollama',
     provider: 'openai_compatible',
     base_url: 'http://127.0.0.1:11434/v1',
     glossary_model: 'qwen2.5:14b',
     translate_model: 'qwen2.5:14b',
+    max_concurrency: 1,
+    request_timeout_s: 180,
+    disable_thinking: true,
+  },
+  custom: {
+    name: '自定义 OpenAI 兼容服务',
+    provider: 'openai_compatible',
+    base_url: '',
+    glossary_model: '',
+    translate_model: '',
+    max_concurrency: 2,
+    request_timeout_s: 120,
+    disable_thinking: true,
   },
 };
+
+function makeProviderId() {
+  return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function ensureLlmDraft(cfg) {
+  if (store.llmDraft && Array.isArray(store.llmDraft.providers)) {
+    return store.llmDraft;
+  }
+  const l = cfg.llm || {};
+  const list = (l.providers || []).map((p, idx) => ({
+    id: p.id || makeProviderId(),
+    name: p.name || '默认模型服务',
+    enabled: p.enabled !== false,
+    provider: p.provider || 'openai_compatible',
+    base_url: p.base_url || '',
+    api_key: '',
+    has_api_key: Boolean(p.has_api_key),
+    api_key_masked: p.api_key_masked || '',
+    clear_api_key: false,
+    glossary_model: p.glossary_model || '',
+    translate_model: p.translate_model || '',
+    max_concurrency: Number(p.max_concurrency || 2),
+    request_timeout_s: Number(p.request_timeout_s || 120),
+    disable_thinking: p.disable_thinking !== false,
+    priority: Number(p.priority || (idx + 1) * 10),
+  }));
+  store.llmDraft = {
+    providers: list,
+    active_provider_id: l.active_provider_id || list[0]?.id || '',
+    pass1_provider_id: l.pass1_provider_id || '',
+    fallback_enabled: l.fallback_enabled !== false,
+    dirty: false,
+  };
+  return store.llmDraft;
+}
+
+function syncOpenProviderEditor(container) {
+  if (!store.llmDraft) return;
+  const fbEl = container.querySelector('[name="llm.fallback_enabled"]');
+  if (fbEl) store.llmDraft.fallback_enabled = Boolean(fbEl.checked);
+  const p1El = container.querySelector('[name="llm.pass1_provider_id"]');
+  if (p1El) store.llmDraft.pass1_provider_id = p1El.value || '';
+
+  const editor = container.querySelector('.provider-editor[data-editor-id]');
+  if (!editor) return;
+  const pid = editor.dataset.editorId;
+  const item = store.llmDraft.providers.find((p) => p.id === pid);
+  if (!item) return;
+
+  const q = (field) => editor.querySelector(`[data-pfield="${field}"]`);
+  const nameVal = q('name')?.value?.trim();
+  if (nameVal !== undefined) item.name = nameVal || item.name;
+  if (q('provider')) item.provider = q('provider').value;
+  if (q('base_url')) item.base_url = q('base_url').value.trim();
+  if (q('glossary_model')) item.glossary_model = q('glossary_model').value.trim();
+  if (q('translate_model')) item.translate_model = q('translate_model').value.trim();
+  if (q('max_concurrency')) {
+    const n = Number(q('max_concurrency').value);
+    if (Number.isFinite(n) && n >= 1) item.max_concurrency = Math.min(16, Math.round(n));
+  }
+  if (q('request_timeout_s')) {
+    const t = Number(q('request_timeout_s').value);
+    if (Number.isFinite(t) && t >= 15) item.request_timeout_s = Math.min(600, Math.round(t));
+  }
+  if (q('disable_thinking')) item.disable_thinking = Boolean(q('disable_thinking').checked);
+  if (q('enabled')) item.enabled = Boolean(q('enabled').checked);
+  const keyInput = q('api_key')?.value?.trim();
+  if (keyInput) {
+    item.api_key = keyInput;
+    item.clear_api_key = false;
+  }
+}
 
 export function renderSettings(container, actions) {
   const cfg = store.settings;
@@ -97,6 +191,7 @@ export function renderSettings(container, actions) {
   }
 
   const tab = store.settingsTab || 'asr';
+  const draft = tab === 'llm' ? ensureLlmDraft(cfg) : null;
 
   container.innerHTML = `
     <div class="card">
@@ -108,13 +203,18 @@ export function renderSettings(container, actions) {
 
       <form id="settings-form" class="stack">
         ${tab === 'asr' ? renderAsrTab(cfg) : ''}
-        ${tab === 'llm' ? renderLlmTab(cfg) : ''}
+        ${tab === 'llm' ? renderLlmTab(cfg, draft) : ''}
         ${tab === 'output' ? renderOutputTab(cfg) : ''}
         ${tab === 'schedule' ? renderScheduleTab(cfg) : ''}
 
-        <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;padding-top:12px;border-top:1px solid var(--border-subtle)">
-          ${tab === 'llm' ? '<button type="button" id="btn-test-llm" class="btn btn-secondary">一键测试 LLM 连通性</button>' : ''}
-          <button type="submit" class="btn btn-primary">保存当前配置</button>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--border-subtle)">
+          <div class="small muted">
+            ${tab === 'llm' && draft?.dirty ? '<span class="pill pill-amber">Provider 列表有未保存修改，请点击右侧保存</span>' : ''}
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;margin-left:auto">
+            ${tab === 'llm' ? '<button type="button" id="btn-test-llm" class="btn btn-secondary">测试主用 Provider</button>' : ''}
+            <button type="submit" class="btn btn-primary">保存当前配置</button>
+          </div>
         </div>
       </form>
     </div>
@@ -122,48 +222,177 @@ export function renderSettings(container, actions) {
 
   container.querySelectorAll('[data-stab]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (tab === 'llm') syncOpenProviderEditor(container);
       store.settingsTab = btn.dataset.stab;
       renderSettings(container, actions);
     });
   });
 
-  // Preset quick fill in LLM tab
-  container.querySelectorAll('[data-llm-preset]').forEach((btn) => {
+  // Add new provider from preset buttons in LLM tab
+  container.querySelectorAll('[data-add-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const p = LLM_PRESETS[btn.dataset.llmPreset];
-      if (!p) return;
-      const form = container.querySelector('#settings-form');
-      form.querySelector('[name="llm.provider"]').value = p.provider;
-      form.querySelector('[name="llm.base_url"]').value = p.base_url;
-      form.querySelector('[name="llm.glossary_model"]').value = p.glossary_model;
-      form.querySelector('[name="llm.translate_model"]').value = p.translate_model;
-      if (p.chunk_size != null) form.querySelector('[name="llm.chunk_size"]').value = p.chunk_size;
-      if (p.max_concurrency != null) form.querySelector('[name="llm.max_concurrency"]').value = p.max_concurrency;
-      if (p.request_timeout_s != null) form.querySelector('[name="llm.request_timeout_s"]').value = p.request_timeout_s;
-      if (p.disable_thinking != null) {
-        const dtEl = form.querySelector('[name="llm.disable_thinking"]');
-        if (dtEl) dtEl.checked = Boolean(p.disable_thinking);
+      syncOpenProviderEditor(container);
+      const preset = LLM_PRESETS[btn.dataset.addPreset];
+      if (!preset || !draft) return;
+      const pid = makeProviderId();
+      const nextPrio = (draft.providers.length + 1) * 10;
+      draft.providers.push({
+        id: pid,
+        name: preset.name,
+        enabled: true,
+        provider: preset.provider,
+        base_url: preset.base_url,
+        api_key: '',
+        has_api_key: false,
+        api_key_masked: '',
+        clear_api_key: false,
+        glossary_model: preset.glossary_model,
+        translate_model: preset.translate_model,
+        max_concurrency: preset.max_concurrency,
+        request_timeout_s: preset.request_timeout_s,
+        disable_thinking: preset.disable_thinking !== false,
+        priority: nextPrio,
+      });
+      if (!draft.active_provider_id) {
+        draft.active_provider_id = pid;
       }
-      toast(`已填充「${p.label || btn.textContent.trim()}」预设，请填入 API Key 后测试并保存`, 'info');
+      draft.dirty = true;
+      store.editingProviderId = pid;
+      renderSettings(container, actions);
+      toast(`已添加「${preset.name}」，请填写 API Key 后点击保存`, 'info');
+    });
+  });
+
+  // Per-provider card actions
+  container.querySelectorAll('[data-p-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncOpenProviderEditor(container);
+      const pid = btn.dataset.pEdit;
+      store.editingProviderId = store.editingProviderId === pid ? null : pid;
+      renderSettings(container, actions);
+    });
+  });
+
+  container.querySelectorAll('[data-p-active]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncOpenProviderEditor(container);
+      if (!draft) return;
+      draft.active_provider_id = btn.dataset.pActive;
+      const item = draft.providers.find((p) => p.id === draft.active_provider_id);
+      if (item) item.enabled = true;
+      draft.dirty = true;
+      renderSettings(container, actions);
+      toast(`已将「${item?.name || ''}」设为主用 Provider，记得点击保存`, 'info');
+    });
+  });
+
+  container.querySelectorAll('[data-p-move]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncOpenProviderEditor(container);
+      if (!draft) return;
+      const [pid, dir] = btn.dataset.pMove.split(':');
+      const idx = draft.providers.findIndex((p) => p.id === pid);
+      if (idx === -1) return;
+      const swapIdx = dir === 'up' ? idx - 1 : idx + 1;
+      if (swapIdx < 0 || swapIdx >= draft.providers.length) return;
+      const tmp = draft.providers[idx];
+      draft.providers[idx] = draft.providers[swapIdx];
+      draft.providers[swapIdx] = tmp;
+      draft.providers.forEach((p, i) => {
+        p.priority = (i + 1) * 10;
+      });
+      draft.dirty = true;
+      renderSettings(container, actions);
+    });
+  });
+
+  container.querySelectorAll('[data-p-delete]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncOpenProviderEditor(container);
+      if (!draft) return;
+      if (draft.providers.length <= 1) {
+        toast('至少保留一个 LLM Provider，您可以直接编辑它或停用翻译', 'warn');
+        return;
+      }
+      const pid = btn.dataset.pDelete;
+      draft.providers = draft.providers.filter((p) => p.id !== pid);
+      if (draft.active_provider_id === pid) {
+        draft.active_provider_id = draft.providers[0]?.id || '';
+      }
+      if (draft.pass1_provider_id === pid) {
+        draft.pass1_provider_id = '';
+      }
+      if (store.editingProviderId === pid) {
+        store.editingProviderId = null;
+      }
+      draft.providers.forEach((p, i) => {
+        p.priority = (i + 1) * 10;
+      });
+      draft.dirty = true;
+      renderSettings(container, actions);
+    });
+  });
+
+  container.querySelectorAll('[data-p-test]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncOpenProviderEditor(container);
+      if (!draft) return;
+      const pid = btn.dataset.pTest;
+      const item = draft.providers.find((p) => p.id === pid);
+      if (!item) return;
+      actions.testLlm({
+        _label: item.name,
+        provider_id: item.id,
+        provider: item.provider,
+        api_key: item.api_key || undefined,
+        base_url: item.base_url,
+        translate_model: item.translate_model || item.glossary_model,
+        request_timeout_s: Number(item.request_timeout_s || 120),
+        disable_thinking: Boolean(item.disable_thinking),
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-p-done]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncOpenProviderEditor(container);
+      if (draft) draft.dirty = true;
+      store.editingProviderId = null;
+      renderSettings(container, actions);
+    });
+  });
+
+  container.querySelectorAll('[data-pfield]').forEach((el) => {
+    el.addEventListener('change', () => {
+      syncOpenProviderEditor(container);
+      if (draft) draft.dirty = true;
     });
   });
 
   container.querySelector('#btn-test-llm')?.addEventListener('click', () => {
-    const form = container.querySelector('#settings-form');
-    const payload = {
-      provider: form.querySelector('[name="llm.provider"]')?.value,
-      api_key: form.querySelector('[name="llm.api_key"]')?.value || undefined,
-      base_url: form.querySelector('[name="llm.base_url"]')?.value,
-      translate_model: form.querySelector('[name="llm.translate_model"]')?.value,
-      request_timeout_s: Number(form.querySelector('[name="llm.request_timeout_s"]')?.value || 120),
-      disable_thinking: Boolean(form.querySelector('[name="llm.disable_thinking"]')?.checked),
-    };
-    actions.testLlm(payload);
+    syncOpenProviderEditor(container);
+    if (!draft) return;
+    const active = draft.providers.find((p) => p.id === draft.active_provider_id) || draft.providers[0];
+    if (!active) {
+      toast('请先添加一个 LLM Provider', 'warn');
+      return;
+    }
+    actions.testLlm({
+      _label: active.name,
+      provider_id: active.id,
+      provider: active.provider,
+      api_key: active.api_key || undefined,
+      base_url: active.base_url,
+      translate_model: active.translate_model || active.glossary_model,
+      request_timeout_s: Number(active.request_timeout_s || 120),
+      disable_thinking: Boolean(active.disable_thinking),
+    });
   });
 
   container.querySelector('#settings-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
-    const patch = collectTabPatch(tab, e.currentTarget);
+    if (tab === 'llm') syncOpenProviderEditor(container);
+    const patch = collectTabPatch(tab, e.currentTarget, draft);
     actions.saveSettings(patch);
   });
 
@@ -272,8 +501,13 @@ function renderAsrTab(cfg) {
   `;
 }
 
-function renderLlmTab(cfg) {
+function renderLlmTab(cfg, draft) {
   const l = cfg.llm;
+  const providers = draft?.providers || [];
+  const activeId = draft?.active_provider_id || providers[0]?.id || '';
+  const pass1Id = draft?.pass1_provider_id || '';
+  const editingId = store.editingProviderId;
+
   return `
     <div class="stack">
       <div class="switch-row">
@@ -284,50 +518,169 @@ function renderLlmTab(cfg) {
         <input type="checkbox" name="llm.enabled" ${l.enabled ? 'checked' : ''} />
       </div>
 
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-        <span class="small muted">一键填充预设：</span>
-        <button type="button" class="btn btn-sm btn-secondary" data-llm-preset="glm_free">智谱 GLM-4.7-Flash（免费）</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-llm-preset="glm_flash">智谱 GLM-5.3-Flash</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-llm-preset="modelscope">魔搭 ModelScope（免费）</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-llm-preset="deepseek">DeepSeek Flash</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-llm-preset="gemini">Gemini 4 Hydrogen</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-llm-preset="gemini_lite">Gemini 建表 + 3.5 Lite 译</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-llm-preset="siliconflow">硅基流动（免费）</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-llm-preset="ollama">本地 Ollama</button>
+      <div class="preset-bar">
+        <span class="small muted" style="font-weight:600">＋ 添加 Provider 预设：</span>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="glm_free">+ 智谱 GLM-4.7-Flash（免费）</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="modelscope">+ 魔搭 ModelScope（免费）</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="deepseek">+ DeepSeek Flash</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="glm_flash">+ 智谱 GLM-5.3-Flash</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="gemini">+ Gemini 4 Hydrogen</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="gemini_lite">+ Gemini + 3.5 Lite</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="siliconflow">+ 硅基流动（免费）</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="openrouter">+ OpenRouter</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-add-preset="ollama">+ 本地 Ollama</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-add-preset="custom">+ 自定义</button>
       </div>
 
-      <div class="form-grid">
-        <div class="form-field">
-          <label>LLM 协议类型</label>
-          <select name="llm.provider">
-            <option value="gemini" ${l.provider === 'gemini' ? 'selected' : ''}>Google Gemini (官方 google-genai Interactions API)</option>
-            <option value="openai_compatible" ${l.provider === 'openai_compatible' ? 'selected' : ''}>OpenAI 兼容协议 (智谱 GLM / DeepSeek / 硅基流动 / Ollama)</option>
-          </select>
-        </div>
-        <div class="form-field">
-          <label>API Base URL（可选）</label>
-          <input type="text" name="llm.base_url" value="${esc(l.base_url)}" placeholder="Gemini 官方留空；DeepSeek 填 https://api.deepseek.com/v1" />
-        </div>
+      <div class="provider-list">
+        ${providers
+          .map((p, idx) => {
+            const isActive = p.id === activeId;
+            const isPass1 = p.id === pass1Id;
+            const isEditing = p.id === editingId;
+            const hasKey = Boolean(p.api_key || p.has_api_key);
+            const isLocalKeyless = p.provider === 'openai_compatible' && !hasKey && Boolean(p.base_url);
+            const protoLabel = p.provider === 'gemini' ? 'Gemini API' : 'OpenAI 兼容';
+            const modelSummary =
+              p.glossary_model && p.translate_model && p.glossary_model !== p.translate_model
+                ? `建表: ${p.glossary_model} · 翻译: ${p.translate_model}`
+                : p.translate_model || p.glossary_model || '未填模型';
+
+            return `
+              <div class="provider-card ${isActive ? 'is-active' : ''} ${!p.enabled ? 'is-disabled' : ''}">
+                <div class="provider-card-head">
+                  <div class="provider-info">
+                    <div class="provider-title-row">
+                      <span class="provider-rank">#${idx + 1}</span>
+                      <strong>${esc(p.name)}</strong>
+                      ${isActive ? '<span class="pill pill-blue-soft">主用</span>' : '<span class="pill pill-gray">备用</span>'}
+                      ${isPass1 ? '<span class="pill pill-blue-soft">Pass 1 专用</span>' : ''}
+                      ${!p.enabled ? '<span class="pill pill-amber">已停用</span>' : ''}
+                      ${
+                        hasKey
+                          ? `<span class="pill pill-green">${p.api_key ? '新 Key 待保存' : `Key 已保存 ${esc(p.api_key_masked)}`}</span>`
+                          : isLocalKeyless
+                            ? '<span class="pill pill-gray">免 Key 本地/网关</span>'
+                            : '<span class="pill pill-amber">未填 Key</span>'
+                      }
+                    </div>
+                    <div class="small muted" style="margin-top:4px">
+                      ${esc(protoLabel)} · ${esc(modelSummary)} · 并发 ${p.max_concurrency} · 超时 ${p.request_timeout_s}s${p.base_url ? ` · ${esc(p.base_url)}` : ''}
+                    </div>
+                  </div>
+                  <div class="provider-actions">
+                    ${!isActive ? `<button type="button" class="btn btn-sm btn-secondary" data-p-active="${esc(p.id)}">设为主用</button>` : ''}
+                    <button type="button" class="btn btn-sm btn-secondary" data-p-test="${esc(p.id)}">测试</button>
+                    <button type="button" class="btn btn-sm btn-ghost" data-p-edit="${esc(p.id)}">${isEditing ? '收起' : '编辑'}</button>
+                    <button type="button" class="btn btn-sm btn-ghost" data-p-move="${esc(p.id)}:up" ${idx === 0 ? 'disabled' : ''} title="提高备用优先级">↑</button>
+                    <button type="button" class="btn btn-sm btn-ghost" data-p-move="${esc(p.id)}:down" ${idx === providers.length - 1 ? 'disabled' : ''} title="降低备用优先级">↓</button>
+                    <button type="button" class="btn btn-sm btn-ghost" data-p-delete="${esc(p.id)}" ${providers.length <= 1 ? 'disabled' : ''}>删除</button>
+                  </div>
+                </div>
+
+                ${
+                  isEditing
+                    ? `
+                      <div class="provider-editor" data-editor-id="${esc(p.id)}">
+                        <div class="form-grid">
+                          <div class="form-field">
+                            <label>Provider 名称（便于在日志和列表识别）</label>
+                            <input type="text" data-pfield="name" value="${esc(p.name)}" placeholder="例如 智谱免费 / 魔搭备用 / DeepSeek" />
+                          </div>
+                          <div class="form-field">
+                            <label>接口协议类型</label>
+                            <select data-pfield="provider">
+                              <option value="openai_compatible" ${p.provider === 'openai_compatible' ? 'selected' : ''}>OpenAI 兼容协议 (智谱 / 魔搭 / DeepSeek / 硅基流动 / Ollama)</option>
+                              <option value="gemini" ${p.provider === 'gemini' ? 'selected' : ''}>Google Gemini (官方 google-genai Interactions API)</option>
+                            </select>
+                          </div>
+                          <div class="form-field">
+                            <label>API Base URL（Gemini 官方留空）</label>
+                            <input type="text" data-pfield="base_url" value="${esc(p.base_url)}" placeholder="例如 https://open.bigmodel.cn/api/paas/v4" />
+                          </div>
+                          <div class="form-field">
+                            <label>API Key</label>
+                            <input type="password" data-pfield="api_key" value="${esc(p.api_key)}" placeholder="${p.has_api_key ? '留空保持当前已保存的 Key 不变，输入新值即覆盖' : '粘贴此 Provider 的 API Key（本地 Ollama 可留空）'}" autocomplete="new-password" />
+                          </div>
+                          <div class="form-field">
+                            <label>Pass 1 全局建表模型</label>
+                            <input type="text" data-pfield="glossary_model" value="${esc(p.glossary_model)}" placeholder="例如 glm-4.7-flash / Qwen/Qwen3.5-27B" />
+                          </div>
+                          <div class="form-field">
+                            <label>Pass 2 分块翻译模型</label>
+                            <input type="text" data-pfield="translate_model" value="${esc(p.translate_model)}" placeholder="可与 Pass 1 相同，或换用更轻快的模型" />
+                          </div>
+                          <div class="form-field">
+                            <label>此源并发数（Pass 2）</label>
+                            <input type="number" data-pfield="max_concurrency" min="1" max="16" value="${p.max_concurrency}" />
+                            <span class="form-hint">智谱免费 glm-4.7-flash 设 1；魔搭/Gemini 免费设 1~2；付费可设 4~8</span>
+                          </div>
+                          <div class="form-field">
+                            <label>单次请求超时（秒）</label>
+                            <input type="number" data-pfield="request_timeout_s" min="15" max="600" value="${p.request_timeout_s}" />
+                          </div>
+                          <div class="form-field full">
+                            <div class="switch-row">
+                              <div>
+                                <strong>启用此 Provider</strong>
+                                <div class="small muted">关闭后不参与主用或故障转移，但保留配置和 Key</div>
+                              </div>
+                              <input type="checkbox" data-pfield="enabled" ${p.enabled ? 'checked' : ''} />
+                            </div>
+                          </div>
+                          <div class="form-field full">
+                            <div class="switch-row">
+                              <div>
+                                <strong>翻译时关闭深度思考模式（强烈推荐）</strong>
+                                <div class="small muted">自动向 GLM-4.7-Flash / Qwen3.5 等混合推理模型关闭思考过程，大幅提速并防超时</div>
+                              </div>
+                              <input type="checkbox" data-pfield="disable_thinking" ${p.disable_thinking !== false ? 'checked' : ''} />
+                            </div>
+                          </div>
+                        </div>
+                        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
+                          <button type="button" class="btn btn-sm btn-secondary" data-p-test="${esc(p.id)}">测试此 Provider</button>
+                          <button type="button" class="btn btn-sm btn-primary" data-p-done="${esc(p.id)}">完成编辑</button>
+                        </div>
+                      </div>
+                    `
+                    : ''
+                }
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <div class="form-grid" style="padding-top:6px;border-top:1px solid var(--border-subtle)">
         <div class="form-field full">
-          <label>API Key ${l.has_api_key ? `<span class="pill pill-green" style="margin-left:6px">已保存 ${esc(l.api_key_masked)}</span>` : '<span class="pill pill-amber" style="margin-left:6px">未配置</span>'}</label>
-          <input type="password" name="llm.api_key" value="" placeholder="${l.has_api_key ? '留空保持当前已保存的 API Key 不变，输入新值即覆盖' : '粘贴 Gemini / DeepSeek API Key'}" autocomplete="new-password" />
+          <div class="switch-row">
+            <div>
+              <strong>开启多源自动故障转移（Auto-Failover）</strong>
+              <div class="small muted">主用 Provider 遇 429/1302 限流、1301 内容拦截、余额不足或超时时，按列表顺序自动无缝切换至下一个启用的备用 Provider 续翻</div>
+            </div>
+            <input type="checkbox" name="llm.fallback_enabled" ${draft?.fallback_enabled !== false ? 'checked' : ''} />
+          </div>
         </div>
 
         <div class="form-field">
-          <label>Pass 1 全局建表模型</label>
-          <input type="text" name="llm.glossary_model" value="${esc(l.glossary_model)}" />
-          <span class="form-hint">通读全片原文字幕生成剧情梗概+人名专词表（推荐长上下文强模型如 gemini-4-hydrogen）</span>
+          <label>Pass 1 全局建表专用 Provider（可选）</label>
+          <select name="llm.pass1_provider_id">
+            <option value="" ${!pass1Id ? 'selected' : ''}>跟随主用 Provider</option>
+            ${providers
+              .map(
+                (p) =>
+                  `<option value="${esc(p.id)}" ${pass1Id === p.id ? 'selected' : ''}>${esc(p.name)} (${esc(p.glossary_model || p.translate_model)})</option>`
+              )
+              .join('')}
+          </select>
+          <span class="form-hint">可指定长上下文强模型（如 Gemini / 魔搭 27B）专做全片建表，主用模型跑分块翻译</span>
         </div>
-        <div class="form-field">
-          <label>Pass 2 分块翻译模型</label>
-          <input type="text" name="llm.translate_model" value="${esc(l.translate_model)}" />
-          <span class="form-hint">可与 Pass 1 相同，或换用高速低价/免费模型（如 gemini-3.5-flash-lite / deepseek-flash / glm-4.7-flash）</span>
-        </div>
-
         <div class="form-field">
           <label>目标翻译语言</label>
           <input type="text" name="llm.target_language" value="${esc(l.target_language)}" />
         </div>
+
         <div class="form-field">
           <label>字幕风格预设</label>
           <select name="llm.style_preset">
@@ -336,6 +689,10 @@ function renderLlmTab(cfg) {
             <option value="documentary" ${l.style_preset === 'documentary' ? 'selected' : ''}>纪录片 / 科普严谨风格</option>
             <option value="literal" ${l.style_preset === 'literal' ? 'selected' : ''}>高保真直译（适合双语学习）</option>
           </select>
+        </div>
+        <div class="form-field">
+          <label>温度 (Temperature)</label>
+          <input type="number" step="0.05" name="llm.temperature" min="0" max="1.5" value="${l.temperature}" />
         </div>
 
         <div class="form-field">
@@ -346,32 +703,10 @@ function renderLlmTab(cfg) {
           <label>历史上下文句数（默认前 5 句）</label>
           <input type="number" name="llm.context_lines" min="0" max="15" value="${l.context_lines}" />
         </div>
-        <div class="form-field">
-          <label>Pass 2 并发 API 请求数</label>
-          <input type="number" name="llm.max_concurrency" min="1" max="16" value="${l.max_concurrency}" />
-          <span class="form-hint">智谱免费 glm-4.7-flash 限 1 并发请设为 1；魔搭/Gemini 免费层建议 1~2；付费层可设 4~8</span>
-        </div>
-        <div class="form-field">
-          <label>温度 (Temperature) & 超时 (秒)</label>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-            <input type="number" step="0.05" name="llm.temperature" min="0" max="1.5" value="${l.temperature}" />
-            <input type="number" name="llm.request_timeout_s" min="15" max="600" value="${l.request_timeout_s}" />
-          </div>
-        </div>
 
         <div class="form-field full">
           <label>自定义附加翻译要求（可选）</label>
           <textarea name="llm.custom_prompt" placeholder="例如：脏话适度口语化；保留英文专业缩写如 API、GPU；不使用网络烂梗...">${esc(l.custom_prompt)}</textarea>
-        </div>
-
-        <div class="form-field full">
-          <div class="switch-row">
-            <div>
-              <strong>翻译时关闭模型深度思考模式（强烈推荐）</strong>
-              <div class="small muted">自动向 GLM-4.7-Flash / Qwen3.5 等混合推理模型关闭思考输出，提速数倍并防止 180s 超时与 429 连锁限流</div>
-            </div>
-            <input type="checkbox" name="llm.disable_thinking" ${l.disable_thinking !== false ? 'checked' : ''} />
-          </div>
         </div>
 
         <div class="form-field full">
@@ -581,7 +916,7 @@ function renderScheduleTab(cfg) {
   `;
 }
 
-function collectTabPatch(tab, form) {
+function collectTabPatch(tab, form, draft) {
   const val = (name) => form.querySelector(`[name="${name}"]`)?.value ?? '';
   const num = (name, fallback = 0) => {
     const n = Number(val(name));
@@ -598,7 +933,7 @@ function collectTabPatch(tab, form) {
         unload_model_after_idle_s: num('asr.unload_model_after_idle_s', 300),
         sensevoice_model: val('asr.sensevoice_model'),
         whisper_model: val('asr.whisper_model'),
-        vad_threshold: num('asr.vad_threshold', 0.5),
+        vad_threshold: num('asr.vad_threshold', 0.45),
         vad_max_speech_s: num('asr.vad_max_speech_s', 8.0),
         vad_min_silence_ms: num('asr.vad_min_silence_ms', 350),
         whisper_beam_size: num('asr.whisper_beam_size', 5),
@@ -607,28 +942,37 @@ function collectTabPatch(tab, form) {
     };
   }
   if (tab === 'llm') {
-    const patch = {
+    const serializedProviders = (draft?.providers || []).map((p, idx) => ({
+      id: p.id,
+      name: (p.name || '').trim() || '模型服务',
+      enabled: Boolean(p.enabled),
+      provider: p.provider || 'openai_compatible',
+      base_url: (p.base_url || '').trim(),
+      api_key: (p.api_key || '').trim(),
+      clear_api_key: Boolean(p.clear_api_key),
+      glossary_model: (p.glossary_model || '').trim(),
+      translate_model: (p.translate_model || '').trim(),
+      max_concurrency: Math.max(1, Math.min(16, Number(p.max_concurrency || 2))),
+      request_timeout_s: Math.max(15, Math.min(600, Number(p.request_timeout_s || 120))),
+      disable_thinking: p.disable_thinking !== false,
+      priority: (idx + 1) * 10,
+    }));
+    return {
       llm: {
         enabled: chk('llm.enabled'),
-        provider: val('llm.provider'),
-        base_url: val('llm.base_url').trim(),
-        glossary_model: val('llm.glossary_model').trim(),
-        translate_model: val('llm.translate_model').trim(),
+        providers: serializedProviders,
+        active_provider_id: draft?.active_provider_id || serializedProviders[0]?.id || '',
+        pass1_provider_id: val('llm.pass1_provider_id') || '',
+        fallback_enabled: chk('llm.fallback_enabled'),
         target_language: val('llm.target_language').trim() || '简体中文',
         style_preset: val('llm.style_preset'),
         chunk_size: num('llm.chunk_size', 60),
         context_lines: num('llm.context_lines', 5),
-        max_concurrency: num('llm.max_concurrency', 4),
         temperature: num('llm.temperature', 0.25),
-        request_timeout_s: num('llm.request_timeout_s', 120),
         custom_prompt: val('llm.custom_prompt'),
-        disable_thinking: chk('llm.disable_thinking'),
         skip_translation_if_source_is_zh: chk('llm.skip_translation_if_source_is_zh'),
       },
     };
-    const keyInput = val('llm.api_key').trim();
-    if (keyInput) patch.llm.api_key = keyInput;
-    return patch;
   }
   if (tab === 'output') {
     return {

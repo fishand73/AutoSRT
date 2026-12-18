@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -126,8 +127,71 @@ class AsrConfig(BaseModel):
     unload_model_after_idle_s: int = Field(default=300, ge=0, le=86400)
 
 
+def _guess_provider_display_name(provider: str, base_url: str, model: str) -> str:
+    base = (base_url or "").lower()
+    m = (model or "").lower()
+    if provider == "gemini":
+        return "Google Gemini"
+    if "bigmodel.cn" in base or m.startswith("glm"):
+        return "智谱 GLM"
+    if "modelscope.cn" in base:
+        return "魔搭 ModelScope"
+    if "deepseek.com" in base or m.startswith("deepseek"):
+        return "DeepSeek"
+    if "siliconflow.cn" in base:
+        return "硅基流动"
+    if "openrouter.ai" in base:
+        return "OpenRouter"
+    if "11434" in base or "ollama" in base:
+        return "本地 Ollama"
+    return "默认模型服务"
+
+
+class LlmProviderProfile(BaseModel):
+    """Single configured LLM provider endpoint with isolated credentials and rate limits."""
+
+    id: str = Field(default_factory=lambda: f"p_{uuid.uuid4().hex[:8]}")
+    name: str = "默认模型服务"
+    enabled: bool = True
+    provider: Literal["gemini", "openai_compatible"] = "openai_compatible"
+    api_key: str = ""
+    base_url: str = ""
+    glossary_model: str = "deepseek-flash"
+    translate_model: str = "deepseek-flash"
+    max_concurrency: int = Field(default=2, ge=1, le=16)
+    request_timeout_s: int = Field(default=120, ge=15, le=600)
+    disable_thinking: bool = True
+    priority: int = Field(default=10, ge=1, le=100)
+
+    def is_ready(self) -> bool:
+        if not self.enabled:
+            return False
+        if self.api_key.strip():
+            return True
+        # Allow keyless local OpenAI-compatible gateways (e.g. Ollama / vLLM on LAN)
+        return self.provider == "openai_compatible" and bool(self.base_url.strip())
+
+    def to_llm_config(self, base_cfg: LlmConfig) -> LlmConfig:
+        """Project this provider profile onto an isolated LlmConfig for LlmClient."""
+        g_model = self.glossary_model.strip() or self.translate_model.strip() or base_cfg.glossary_model
+        t_model = self.translate_model.strip() or self.glossary_model.strip() or base_cfg.translate_model
+        return base_cfg.model_copy(
+            update={
+                "provider": self.provider,
+                "api_key": self.api_key,
+                "base_url": self.base_url,
+                "glossary_model": g_model,
+                "translate_model": t_model,
+                "max_concurrency": self.max_concurrency,
+                "request_timeout_s": self.request_timeout_s,
+                "disable_thinking": self.disable_thinking,
+            }
+        )
+
+
 class LlmConfig(BaseModel):
     enabled: bool = True
+    # Legacy / mirrored active-provider fields (kept in sync with active provider for backward compatibility)
     provider: Literal["gemini", "openai_compatible"] = "gemini"
     api_key: str = ""
     base_url: str = ""
@@ -144,6 +208,124 @@ class LlmConfig(BaseModel):
     max_retries: int = Field(default=3, ge=0, le=8)
     disable_thinking: bool = True
     skip_translation_if_source_is_zh: bool = True
+    # Multi-provider pool & failover orchestration
+    providers: list[LlmProviderProfile] = Field(default_factory=list)
+    active_provider_id: str = ""
+    pass1_provider_id: str = ""
+    fallback_enabled: bool = True
+
+    def ensure_providers_normalized(self) -> None:
+        """Ensure at least one provider exists (migrating legacy config) and sync active fields."""
+        if not self.providers:
+            name = _guess_provider_display_name(self.provider, self.base_url, self.translate_model)
+            default_profile = LlmProviderProfile(
+                id="p_default",
+                name=name,
+                enabled=True,
+                provider=self.provider,
+                api_key=self.api_key,
+                base_url=self.base_url,
+                glossary_model=self.glossary_model,
+                translate_model=self.translate_model,
+                max_concurrency=self.max_concurrency,
+                request_timeout_s=self.request_timeout_s,
+                disable_thinking=self.disable_thinking,
+                priority=10,
+            )
+            self.providers = [default_profile]
+            self.active_provider_id = default_profile.id
+        else:
+            seen: set[str] = set()
+            for idx, p in enumerate(self.providers):
+                pid = (p.id or "").strip()
+                if not pid or pid in seen:
+                    pid = f"p_{uuid.uuid4().hex[:8]}"
+                p.id = pid
+                seen.add(pid)
+                if not p.name.strip():
+                    p.name = _guess_provider_display_name(p.provider, p.base_url, p.translate_model)
+                if not p.priority:
+                    p.priority = (idx + 1) * 10
+
+            ids = {p.id for p in self.providers}
+            if self.active_provider_id not in ids:
+                first_enabled = next((p.id for p in self.providers if p.enabled), self.providers[0].id)
+                self.active_provider_id = first_enabled
+            if self.pass1_provider_id and self.pass1_provider_id not in ids:
+                self.pass1_provider_id = ""
+
+        # Mirror active provider back to legacy top-level fields
+        active = self.get_active_provider()
+        if active is not None:
+            self.provider = active.provider
+            self.api_key = active.api_key
+            self.base_url = active.base_url
+            self.glossary_model = active.glossary_model or active.translate_model
+            self.translate_model = active.translate_model or active.glossary_model
+            self.max_concurrency = active.max_concurrency
+            self.request_timeout_s = active.request_timeout_s
+            self.disable_thinking = active.disable_thinking
+
+    def get_provider(self, provider_id: str) -> LlmProviderProfile | None:
+        if not provider_id:
+            return None
+        for p in self.providers:
+            if p.id == provider_id:
+                return p
+        return None
+
+    def get_active_provider(self) -> LlmProviderProfile | None:
+        if not self.providers:
+            return None
+        found = self.get_provider(self.active_provider_id)
+        if found is not None:
+            return found
+        return next((p for p in self.providers if p.enabled), self.providers[0])
+
+    def resolve_candidate_providers(
+        self, stage: Literal["pass1", "pass2"] = "pass2"
+    ) -> list[LlmProviderProfile]:
+        """Return ordered ready provider profiles for the requested translation stage."""
+        if not self.providers:
+            legacy = LlmProviderProfile(
+                id="p_legacy",
+                name=_guess_provider_display_name(self.provider, self.base_url, self.translate_model),
+                enabled=True,
+                provider=self.provider,
+                api_key=self.api_key,
+                base_url=self.base_url,
+                glossary_model=self.glossary_model,
+                translate_model=self.translate_model,
+                max_concurrency=self.max_concurrency,
+                request_timeout_s=self.request_timeout_s,
+                disable_thinking=self.disable_thinking,
+                priority=10,
+            )
+            return [legacy] if legacy.is_ready() else []
+
+        ordered: list[LlmProviderProfile] = []
+        added_ids: set[str] = set()
+
+        def _append_if_ready(profile: LlmProviderProfile | None) -> None:
+            if profile is not None and profile.id not in added_ids and profile.is_ready():
+                ordered.append(profile)
+                added_ids.add(profile.id)
+
+        if stage == "pass1" and self.pass1_provider_id:
+            _append_if_ready(self.get_provider(self.pass1_provider_id))
+
+        _append_if_ready(self.get_active_provider())
+
+        if self.fallback_enabled or not ordered:
+            indexed = list(enumerate(self.providers))
+            indexed.sort(key=lambda pair: (pair[1].priority, pair[0]))
+            for _, p in indexed:
+                _append_if_ready(p)
+
+        return ordered
+
+    def has_any_ready_provider(self) -> bool:
+        return bool(self.resolve_candidate_providers("pass2"))
 
 
 class OutputConfig(BaseModel):
@@ -338,6 +520,7 @@ class ConfigManager:
                 data = {}
 
         cfg = AppConfig.model_validate(data)
+        cfg.llm.ensure_providers_normalized()
 
         # Auto-bootstrap watch_dirs from fnOS authorized folders on first run
         if cfg.watcher.auto_add_fnos_accessible_paths and not cfg.watcher.watch_dirs:
@@ -364,27 +547,93 @@ class ConfigManager:
             return self._config.model_copy(deep=True)
 
     def get_public_dict(self) -> dict[str, Any]:
-        """Return config dict with masked API key plus an indicator flag."""
+        """Return config dict with masked API keys (top-level & per-provider) plus indicator flags."""
         cfg = self.get()
+        cfg.llm.ensure_providers_normalized()
         data = cfg.model_dump(mode="json")
         raw_key = cfg.llm.api_key
         data["llm"]["has_api_key"] = bool(raw_key)
         data["llm"]["api_key_masked"] = mask_secret(raw_key)
         data["llm"]["api_key"] = ""
+        data["llm"]["has_any_ready_provider"] = cfg.llm.has_any_ready_provider()
+
+        pub_providers: list[dict[str, Any]] = []
+        for idx, p_obj in enumerate(cfg.llm.providers):
+            p_dict = data["llm"]["providers"][idx]
+            p_key = p_obj.api_key
+            p_dict["has_api_key"] = bool(p_key)
+            p_dict["api_key_masked"] = mask_secret(p_key)
+            p_dict["api_key"] = ""
+            p_dict["is_ready"] = p_obj.is_ready()
+            pub_providers.append(p_dict)
+        data["llm"]["providers"] = pub_providers
         return data
 
     def update(self, patch: dict[str, Any]) -> AppConfig:
-        """Deep-merge partial settings patch, preserving API key if omitted/blank unless explicitly cleared."""
+        """Deep-merge partial settings patch, preserving saved API keys unless explicitly replaced or cleared."""
         with self._lock:
+            self._config.llm.ensure_providers_normalized()
             current = self._config.model_dump(mode="json")
             clear_key = False
+            legacy_provider_fields = (
+                "provider",
+                "api_key",
+                "base_url",
+                "glossary_model",
+                "translate_model",
+                "max_concurrency",
+                "request_timeout_s",
+                "disable_thinking",
+            )
+
             if isinstance(patch.get("llm"), dict):
                 llm_patch = dict(patch["llm"])
                 clear_key = bool(llm_patch.pop("clear_api_key", False))
                 llm_patch.pop("has_api_key", None)
                 llm_patch.pop("api_key_masked", None)
+                llm_patch.pop("has_any_ready_provider", None)
                 if not clear_key and llm_patch.get("api_key") in ("", None):
                     llm_patch.pop("api_key", None)
+
+                existing_keys_by_id = {p.id: p.api_key for p in self._config.llm.providers}
+
+                if isinstance(llm_patch.get("providers"), list):
+                    sanitized_providers: list[dict[str, Any]] = []
+                    for item in llm_patch["providers"]:
+                        if not isinstance(item, dict):
+                            continue
+                        p_copy = dict(item)
+                        p_clear = bool(p_copy.pop("clear_api_key", False))
+                        p_copy.pop("has_api_key", None)
+                        p_copy.pop("api_key_masked", None)
+                        p_copy.pop("is_ready", None)
+                        pid = str(p_copy.get("id") or "").strip()
+                        if p_clear:
+                            p_copy["api_key"] = ""
+                        elif p_copy.get("api_key") in ("", None):
+                            p_copy["api_key"] = existing_keys_by_id.get(pid, "")
+                        sanitized_providers.append(p_copy)
+                    llm_patch["providers"] = sanitized_providers
+                else:
+                    # Legacy single-provider patch: also mirror touched provider fields into active profile
+                    touched = {k: llm_patch[k] for k in legacy_provider_fields if k in llm_patch}
+                    if touched or clear_key:
+                        active_id = str(
+                            llm_patch.get("active_provider_id")
+                            or current["llm"].get("active_provider_id")
+                            or ""
+                        )
+                        cur_providers = list(current["llm"].get("providers") or [])
+                        target_p = next((p for p in cur_providers if p.get("id") == active_id), None)
+                        if target_p is None and cur_providers:
+                            target_p = cur_providers[0]
+                        if target_p is not None:
+                            for k, v in touched.items():
+                                target_p[k] = v
+                            if clear_key:
+                                target_p["api_key"] = ""
+                            current["llm"]["providers"] = cur_providers
+
                 patch = {**patch, "llm": llm_patch}
 
             merged = _deep_merge(current, patch)
@@ -392,6 +641,7 @@ class ConfigManager:
                 merged["llm"]["api_key"] = ""
 
             new_cfg = AppConfig.model_validate(merged)
+            new_cfg.llm.ensure_providers_normalized()
             self._write_file(new_cfg)
             self._config = new_cfg
             listeners = list(self._listeners)
