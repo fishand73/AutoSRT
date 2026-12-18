@@ -410,6 +410,12 @@ function renderOutputTab(cfg) {
         </div>
       </div>
 
+      <div class="form-field">
+        <label>译文自动折行宽度（单行最大字数，0 为不折行）</label>
+        <input type="number" name="output.wrap_line_chars" min="0" max="80" value="${o.wrap_line_chars ?? 22}" />
+        <span class="form-hint">中文字幕推荐 22 字：超长台词自动在中间标点处折成两行，并清理句末多余句号与杂音行</span>
+      </div>
+
       <div class="form-field full">
         <div class="switch-row">
           <div>
@@ -630,6 +636,7 @@ function collectTabPatch(tab, form) {
         format_mode: val('output.format_mode'),
         zh_suffix: val('output.zh_suffix').trim() || '.zh.srt',
         bilingual_suffix: val('output.bilingual_suffix').trim() || '.zh-en.srt',
+        wrap_line_chars: num('output.wrap_line_chars', 22),
         keep_orig_srt: chk('output.keep_orig_srt'),
         use_nfo_metadata: chk('output.use_nfo_metadata'),
       },

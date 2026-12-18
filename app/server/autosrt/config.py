@@ -111,7 +111,7 @@ class AsrConfig(BaseModel):
     # SenseVoiceSmall (sherpa-onnx + Silero-VAD) settings
     sensevoice_model: Literal["sensevoice-int8", "sensevoice-fp32"] = "sensevoice-int8"
     sensevoice_use_itn: bool = True
-    vad_threshold: float = Field(default=0.5, ge=0.1, le=0.95)
+    vad_threshold: float = Field(default=0.45, ge=0.1, le=0.95)
     vad_min_silence_ms: int = Field(default=350, ge=100, le=3000)
     vad_min_speech_ms: int = Field(default=250, ge=50, le=2000)
     vad_max_speech_s: float = Field(default=8.0, ge=2.0, le=25.0)
@@ -155,6 +155,7 @@ class OutputConfig(BaseModel):
     clean_audio_temp: bool = True
     use_nfo_metadata: bool = True
     max_line_chars: int = Field(default=42, ge=16, le=120)
+    wrap_line_chars: int = Field(default=22, ge=0, le=80)
 
 
 class ScheduleConfig(BaseModel):

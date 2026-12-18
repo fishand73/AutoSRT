@@ -8,7 +8,7 @@ from typing import Callable
 
 from ..config import AppConfig
 from ..media.probe import NfoMetadata
-from ..media.srt import SubtitleCue
+from ..media.srt import SubtitleCue, polish_translated_cues
 from .llm_client import LlmClient, normalize_gemini_model
 from .prompts import build_pass1_prompts, build_pass2_prompts
 from .schemas import ChunkTranslationResult, GlossaryResult
@@ -184,13 +184,14 @@ class TwoPassTranslator:
                 expected_ids = {c.index for c in target_cues}
                 chunk_map: dict[int, str] = {}
                 for item in result.translations:
-                    if item.id in expected_ids and item.text.strip():
+                    if item.id in expected_ids:
+                        # Preserve intentional empty string "" when LLM discards ASR noise
                         chunk_map[item.id] = item.text.strip()
 
                 p_tok = resp.prompt_tokens
                 c_tok = resp.completion_tokens
 
-                # Self-healing repair pass if any subtitle indices were missed by the model
+                # Self-healing repair pass ONLY for genuinely omitted subtitle indices
                 missing_cues = [c for c in target_cues if c.index not in chunk_map]
                 if missing_cues:
                     if log_cb:
@@ -221,7 +222,7 @@ class TwoPassTranslator:
                         c_tok += rep_resp.completion_tokens
                         missing_ids = {c.index for c in missing_cues}
                         for item in rep_res.translations:
-                            if item.id in missing_ids and item.text.strip():
+                            if item.id in missing_ids:
                                 chunk_map[item.id] = item.text.strip()
                     except Exception as exc:
                         warnings.append(f"第 {chunk_no} 块补译失败，保留部分原文: {exc}")
@@ -229,6 +230,9 @@ class TwoPassTranslator:
                 still_missing = [c.index for c in target_cues if c.index not in chunk_map]
                 if still_missing:
                     warnings.append(f"第 {chunk_no} 块仍有 {len(still_missing)} 条未译（ID: {still_missing[:5]}），已回退保留原文")
+
+                non_empty_hits = sum(1 for v in chunk_map.values() if v)
+                dropped_noise = sum(1 for v in chunk_map.values() if v == "")
 
                 async with token_lock:
                     translated_map.update(chunk_map)
@@ -243,10 +247,11 @@ class TwoPassTranslator:
                             f"第二遍带表翻译：已完成 {completed_chunks}/{total_chunks} 块 ({pct:.0f}%)",
                         )
                     if log_cb:
+                        drop_note = f"，剔除杂音 {dropped_noise} 句" if dropped_noise else ""
                         log_cb(
                             "INFO",
                             "translating",
-                            f"分块 {chunk_no}/{total_chunks} 完成（{len(chunk_map)}/{len(target_cues)} 句命中，{resp.latency_ms}ms）",
+                            f"分块 {chunk_no}/{total_chunks} 完成（{non_empty_hits}/{len(target_cues)} 句有效{drop_note}，{resp.latency_ms}ms）",
                         )
 
         tasks = [
@@ -262,16 +267,33 @@ class TwoPassTranslator:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
 
-        out_cues: list[SubtitleCue] = []
+        raw_out_cues: list[SubtitleCue] = []
         for cue in cues:
-            out_cues.append(
+            if cue.index in translated_map:
+                trans_text = translated_map[cue.index]
+            else:
+                trans_text = cue.text
+            raw_out_cues.append(
                 SubtitleCue(
                     index=cue.index,
                     start=cue.start,
                     end=cue.end,
                     text=cue.text,
-                    translated=translated_map.get(cue.index, cue.text),
+                    translated=trans_text,
                 )
+            )
+
+        out_cues = polish_translated_cues(
+            raw_out_cues,
+            target_language=self.cfg.llm.target_language,
+            max_line_len=int(self.cfg.output.wrap_line_chars),
+            drop_empty=True,
+        )
+        if log_cb and len(out_cues) < len(raw_out_cues):
+            log_cb(
+                "INFO",
+                "translating",
+                f"终态字幕清洗完成：{len(raw_out_cues)} 条 → {len(out_cues)} 条有效字幕（已自动剔除纯标点/杂音并规范折行）",
             )
 
         return TranslationOutcome(

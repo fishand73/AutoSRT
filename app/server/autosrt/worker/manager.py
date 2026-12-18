@@ -17,9 +17,11 @@ from ..db import Database, utc_now_iso
 from ..media import (
     SubtitleCue,
     extract_audio_16k_mono,
+    normalize_asr_language_code,
     parse_srt,
     probe_video,
     read_sibling_nfo,
+    refine_cues,
     render_bilingual_srt,
     render_srt,
     write_srt_atomic,
@@ -371,9 +373,27 @@ class TaskWorkerManager:
 
             if retranslate_only and orig_srt_path.exists():
                 self._log(task_id, "INFO", "transcribing", f"仅重译模式：加载已有原文字幕 {orig_srt_path.name}")
-                cues = parse_srt(orig_srt_path.read_text(encoding="utf-8", errors="ignore"))
-                if not cues:
+                loaded_cues = parse_srt(orig_srt_path.read_text(encoding="utf-8", errors="ignore"))
+                if not loaded_cues:
                     raise RuntimeError(f"原文字幕文件为空或无法解析：{orig_srt_path}")
+                dom_lang = normalize_asr_language_code(detected_lang) or normalize_asr_language_code(
+                    selected_audio.language if selected_audio else ""
+                )
+                cues = refine_cues(
+                    loaded_cues,
+                    max_chars=max(42, min(60, cfg.output.max_line_chars + 6)),
+                    max_duration=6.5,
+                    dominant_lang=dom_lang,
+                )
+                if len(cues) < len(loaded_cues):
+                    self._log(
+                        task_id,
+                        "INFO",
+                        "transcribing",
+                        f"已预清洗旧原文字幕：{len(loaded_cues)} 条 → {len(cues)} 条（剔除纯标点/杂音）",
+                    )
+                if not cues:
+                    raise RuntimeError(f"原文字幕清洗后无有效对白：{orig_srt_path}")
                 self._update(
                     task_id,
                     orig_srt_path=str(orig_srt_path),
@@ -424,10 +444,13 @@ class TaskWorkerManager:
                     overall = 20.0 + (pct / 100.0) * 42.0
                     self._threadsafe_update(task_id, progress=round(overall, 1), stage_label=label)
 
+                audio_lang_hint = normalize_asr_language_code(selected_audio.language if selected_audio else "")
+
                 def _run_asr():
                     engine = self.asr_manager.get_engine(cfg)
                     res = engine.transcribe(
                         wav_path,
+                        language_hint=audio_lang_hint,
                         progress_cb=_asr_progress,
                         cancel_check=lambda: self._is_cancelled(task_id),
                     )

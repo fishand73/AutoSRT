@@ -225,40 +225,44 @@ async def get_task_subtitles(request: Request, task_id: str) -> dict[str, Any]:
             break
 
     merged: list[dict[str, Any]] = []
-    if orig_cues:
-        for i, oc in enumerate(orig_cues):
-            t_text = ""
-            if i < len(trans_cues):
-                raw_t = trans_cues[i].text
-                # If bilingual file has two lines matching orig text, pick the translated line
+    if trans_cues:
+        # Match translated cues back to original cues by timestamp so dropped noise cues never misalign!
+        orig_by_ts: dict[tuple[float, float], SubtitleCue] = {
+            (round(oc.start, 2), round(oc.end, 2)): oc for oc in orig_cues
+        }
+        same_len = len(orig_cues) == len(trans_cues)
+        for i, tc in enumerate(trans_cues):
+            oc = orig_by_ts.get((round(tc.start, 2), round(tc.end, 2)))
+            if oc is None and same_len:
+                oc = orig_cues[i]
+            orig_text = oc.text if oc is not None else ""
+            raw_t = tc.text
+            t_text = raw_t
+            if orig_text:
                 lines = raw_t.split("\n")
                 if len(lines) >= 2:
-                    if lines[-1].strip() == oc.text.strip():
+                    if lines[-1].strip() == orig_text.strip():
                         t_text = "\n".join(lines[:-1]).strip()
-                    elif lines[0].strip() == oc.text.strip():
+                    elif lines[0].strip() == orig_text.strip():
                         t_text = "\n".join(lines[1:]).strip()
-                    else:
-                        t_text = raw_t
-                else:
-                    t_text = raw_t
+            merged.append(
+                {
+                    "index": tc.index,
+                    "start": tc.start,
+                    "end": tc.end,
+                    "text": orig_text or t_text,
+                    "translated": t_text,
+                }
+            )
+    elif orig_cues:
+        for oc in orig_cues:
             merged.append(
                 {
                     "index": oc.index,
                     "start": oc.start,
                     "end": oc.end,
                     "text": oc.text,
-                    "translated": t_text,
-                }
-            )
-    elif trans_cues:
-        for tc in trans_cues:
-            merged.append(
-                {
-                    "index": tc.index,
-                    "start": tc.start,
-                    "end": tc.end,
-                    "text": tc.text,
-                    "translated": tc.text,
+                    "translated": "",
                 }
             )
 

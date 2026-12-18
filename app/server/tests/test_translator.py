@@ -20,9 +20,10 @@ from autosrt.translator.schemas import ChunkTranslationResult, GlossaryEntry, Gl
 class FakeLlmClient:
     """Deterministic mock LLM verifying Pass 1 glossary injection, 5-line context, and repair."""
 
-    def __init__(self, drop_id_once: int | None = None) -> None:
+    def __init__(self, drop_id_once: int | None = None, discard_ids: set[int] | None = None) -> None:
         self.calls: list[dict] = []
         self.drop_id_once = drop_id_once
+        self.discard_ids = discard_ids or set()
         self._dropped = False
 
     async def complete_json(
@@ -60,6 +61,9 @@ class FakeLlmClient:
             for it in items:
                 if self.drop_id_once == it["id"] and not self._dropped:
                     self._dropped = True
+                    continue
+                if it["id"] in self.discard_ids:
+                    lines.append(TranslatedLine(id=it["id"], text=""))
                     continue
                 lines.append(TranslatedLine(id=it["id"], text=f"译:{it['text']}"))
             res = ChunkTranslationResult(translations=lines)
@@ -129,21 +133,24 @@ async def test_two_pass_translation_with_context_and_self_healing():
     cfg.llm.chunk_size = 20
     cfg.llm.context_lines = 5
     cfg.llm.max_concurrency = 2
+    cfg.output.wrap_line_chars = 0
 
     cues = [
         SubtitleCue(index=i, start=float(i), end=float(i) + 0.8, text=f"Line {i} for Vance on Europa")
         for i in range(1, 46)
     ]
 
-    fake = FakeLlmClient(drop_id_once=25)
+    # id 25 is omitted once (must trigger repair); id 10 is intentionally discarded as "" (must NOT trigger repair)
+    fake = FakeLlmClient(drop_id_once=25, discard_ids={10})
     translator = TwoPassTranslator(cfg, client=fake)
     outcome = await translator.translate(cues, video_name="Europa.mkv", detected_language="en")
 
-    # 1 Pass1 + 3 Pass2 chunks (20, 20, 5) + 1 repair call for dropped id 25 = 5 calls
+    # 1 Pass1 + 3 Pass2 chunks (20, 20, 5) + 1 repair call for dropped id 25 = 5 calls (id 10 did NOT trigger repair)
     assert len(fake.calls) == 5
     assert outcome.glossary.glossary[0].target == "万斯"
-    assert len(outcome.cues) == 45
-    assert outcome.cues[24].translated == "译:Line 25 for Vance on Europa"
+    assert len(outcome.cues) == 44  # 45 - 1 intentionally discarded noise cue
+    repaired_cue = next(c for c in outcome.cues if "Line 25 for Vance" in c.text)
+    assert repaired_cue.translated == "译:Line 25 for Vance on Europa"
 
     # Verify chunk 2 prompt received glossary + previous 5 lines context ([16]..[20])
     pass2_prompts = [c["user"] for c in fake.calls if c["schema"] == "ChunkTranslationResult"]

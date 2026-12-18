@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from autosrt.asr.sensevoice import expand_padded_spans
 from autosrt.config import ProbeConfig
 from autosrt.media.probe import (
     find_external_chinese_subtitles,
@@ -10,9 +11,13 @@ from autosrt.media.probe import (
 )
 from autosrt.media.srt import (
     SubtitleCue,
+    clean_and_wrap_translated_text,
     clean_sensevoice_text,
     format_srt_timestamp,
+    is_cross_lang_noise,
+    normalize_asr_language_code,
     parse_srt,
+    polish_translated_cues,
     refine_cues,
     render_bilingual_srt,
     render_srt,
@@ -27,6 +32,70 @@ def test_clean_sensevoice_tags_and_lang():
     zh_text, zh_lang = clean_sensevoice_text("<|zh|><|HAPPY|><|Speech|>今天天气真不错。")
     assert zh_text == "今天天气真不错。"
     assert zh_lang == "zh"
+
+    # Drop <|nospeech|>, BGM-only, and pure punctuation junk
+    assert clean_sensevoice_text("<|nospeech|><|EMO_UNKNOWN|><|BGM|>.")[0] == ""
+    assert clean_sensevoice_text("<|ja|><|NEUTRAL|>。")[0] == ""
+    assert clean_sensevoice_text("<|ja|><|NEUTRAL|>...")[0] == ""
+
+    # Strip spurious BPE spaces between Japanese/CJK characters
+    ja_text, ja_lang = clean_sensevoice_text("<|ja|><|NEUTRAL|><|Speech|>今どこ あんたバイト じゃ ない？")
+    assert ja_text == "今どこあんたバイトじゃない？"
+    assert ja_lang == "ja"
+
+
+def test_noise_filter_wrapping_and_padding():
+    assert normalize_asr_language_code("jpn") == "ja"
+    assert normalize_asr_language_code("eng") == "en"
+    assert normalize_asr_language_code("und") == ""
+
+    # Cross-language English noise dropped in Japanese tracks, preserved in English tracks
+    assert is_cross_lang_noise("Yeah.", "ja") is True
+    assert is_cross_lang_noise("Thank.", "ja") is True
+    assert is_cross_lang_noise("Yeah.", "en") is False
+    assert is_cross_lang_noise("No.", "en") is False
+
+    # Translated cleaning: leading junk, trailing period, noise drop, balanced wrapping
+    assert clean_and_wrap_translated_text("，我不大。") == "我不大"
+    assert clean_and_wrap_translated_text("你明白吗？") == "你明白吗？"
+    assert clean_and_wrap_translated_text("……") == ""
+    assert clean_and_wrap_translated_text("Yeah.") == ""
+    wrapped = clean_and_wrap_translated_text(
+        "你现在在哪？不是去打工了吗，我说过要好好联系的。", max_line_len=16
+    )
+    assert "\n" in wrapped
+    assert not wrapped.endswith("。")
+
+    # Cap 8-second single-character sigh to <= 1.8s and filter pure punctuation
+    cues = [
+        SubtitleCue(index=1, start=10.0, end=18.0, text="あ。"),
+        SubtitleCue(index=2, start=19.0, end=21.0, text="."),
+        SubtitleCue(index=3, start=22.0, end=23.0, text="Yeah."),
+        SubtitleCue(index=4, start=24.0, end=26.5, text="ちゃん と 連絡 して。"),
+    ]
+    refined = refine_cues(cues, dominant_lang="ja")
+    assert len(refined) == 2
+    assert refined[0].end - refined[0].start <= 1.81
+    assert refined[1].text == "ちゃんと連絡して。"
+
+    # Real ±200ms padding without overlapping neighbors
+    spans = [(1000, 5000), (5200, 9000)]
+    padded = expand_padded_spans(spans, total_frames=12000, pad_samples=3200)
+    assert padded[0] == (0, 5100)
+    assert padded[1] == (5100, 12000)
+
+    # Polish translated cues drops empty cues and renumbers cleanly
+    polished = polish_translated_cues(
+        [
+            SubtitleCue(index=1, start=1.0, end=2.0, text=".", translated=""),
+            SubtitleCue(index=2, start=3.0, end=4.0, text="はい", translated="好的。"),
+        ],
+        target_language="简体中文",
+        max_line_len=22,
+    )
+    assert len(polished) == 1
+    assert polished[0].index == 1
+    assert polished[0].translated == "好的"
 
 
 def test_srt_roundtrip_and_bilingual():

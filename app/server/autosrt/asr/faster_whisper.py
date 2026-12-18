@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from ..config import AppConfig
-from ..media.srt import SubtitleCue, refine_cues
+from ..media.srt import SubtitleCue, has_meaningful_speech, normalize_asr_language_code, refine_cues
 from .base import AsrEngineError, AsrResult, BaseAsrEngine, CancelCheck, ProgressCallback
 from .model_manager import ModelManager
 
@@ -50,18 +50,22 @@ class FasterWhisperEngine(BaseAsrEngine):
         self,
         wav_path: Path,
         *,
+        language_hint: str = "",
         progress_cb: ProgressCallback | None = None,
         cancel_check: CancelCheck | None = None,
     ) -> AsrResult:
         if not wav_path.exists():
             raise AsrEngineError(f"待识别音频文件不存在: {wav_path}")
 
-        lang = None if self._cfg.asr.language in ("", "auto") else self._cfg.asr.language
+        explicit_lang = normalize_asr_language_code(self._cfg.asr.language)
+        hint_lang = normalize_asr_language_code(language_hint)
+        lang = explicit_lang or hint_lang or None
         vad_params = {
             "threshold": float(self._cfg.asr.vad_threshold),
             "min_silence_duration_ms": int(self._cfg.asr.vad_min_silence_ms),
             "min_speech_duration_ms": int(self._cfg.asr.vad_min_speech_ms),
             "max_speech_duration_s": float(self._cfg.asr.vad_max_speech_s),
+            "speech_pad_ms": 250,
         }
 
         segments, info = self._model.transcribe(
@@ -70,7 +74,7 @@ class FasterWhisperEngine(BaseAsrEngine):
             beam_size=self._cfg.asr.whisper_beam_size,
             vad_filter=self._cfg.asr.whisper_vad_filter,
             vad_parameters=vad_params,
-            condition_on_previous_text=True,
+            condition_on_previous_text=False,
         )
 
         total_dur = max(1.0, float(getattr(info, "duration", 0.0) or 1.0))
@@ -83,7 +87,7 @@ class FasterWhisperEngine(BaseAsrEngine):
                 raise asyncio.CancelledError("任务已取消，已停止 faster-whisper 识别")
 
             text = (seg.text or "").strip()
-            if text:
+            if text and has_meaningful_speech(text):
                 raw_cues.append(
                     SubtitleCue(
                         index=len(raw_cues) + 1,
@@ -101,7 +105,12 @@ class FasterWhisperEngine(BaseAsrEngine):
                     f"faster-whisper ({self._model_name}) 识别中 ({pct:.0f}% · 已识别 {len(raw_cues)} 句)",
                 )
 
-        cues = refine_cues(raw_cues, max_chars=max(50, self._cfg.output.max_line_chars * 2), max_duration=9.5)
+        cues = refine_cues(
+            raw_cues,
+            max_chars=max(42, min(60, self._cfg.output.max_line_chars + 6)),
+            max_duration=6.5,
+            dominant_lang=detected_lang,
+        )
         if progress_cb:
             progress_cb(100.0, f"faster-whisper 识别完成，共 {len(cues)} 条原文字幕")
 

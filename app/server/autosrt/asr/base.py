@@ -39,6 +39,7 @@ class BaseAsrEngine(ABC):
         self,
         wav_path: Path,
         *,
+        language_hint: str = "",
         progress_cb: ProgressCallback | None = None,
         cancel_check: CancelCheck | None = None,
     ) -> AsrResult:
