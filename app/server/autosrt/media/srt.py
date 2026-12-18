@@ -476,10 +476,20 @@ def render_bilingual_srt(cues: list[SubtitleCue], *, zh_on_top: bool = True) -> 
     return "\n".join(out)
 
 
-def write_srt_atomic(path: Path, content: str) -> Path:
-    """Atomically write UTF-8 SRT file so media scrapers never see partial output."""
+def write_srt_atomic(path: Path, content: str, *, with_bom: bool | None = None) -> Path:
+    """
+    Atomically write subtitle file so media scrapers never see partial output.
+    Subtitle files (.srt/.ass/.ssa/.vtt) default to UTF-8 with BOM (EF BB BF) + CRLF
+    so fnOS / TV / Windows / Kodi / PotPlayer / VLC players always auto-detect UTF-8 without mojibake.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
+    is_sub = path.suffix.lower() in (".srt", ".ass", ".ssa", ".vtt")
+    use_bom = is_sub if with_bom is None else with_bom
+    out_text = content
+    if is_sub:
+        out_text = out_text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    encoding = "utf-8-sig" if use_bom else "utf-8"
     tmp = path.with_name(f".{path.name}.autosrt.tmp")
-    tmp.write_text(content, encoding="utf-8")
+    tmp.write_bytes(out_text.encode(encoding))
     os.replace(tmp, path)
     return path

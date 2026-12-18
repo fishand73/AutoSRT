@@ -21,6 +21,7 @@ from autosrt.media.srt import (
     refine_cues,
     render_bilingual_srt,
     render_srt,
+    write_srt_atomic,
 )
 
 
@@ -113,6 +114,20 @@ def test_srt_roundtrip_and_bilingual():
 
     bi = render_bilingual_srt(cues, zh_on_top=True)
     assert "我们现在必须走。\nWe have to go now." in bi
+
+
+def test_write_srt_atomic_includes_utf8_bom_and_crlf(tmp_path: Path):
+    srt_path = tmp_path / "demo.zh.srt"
+    write_srt_atomic(srt_path, "1\n00:00:01,000 --> 00:00:02,000\n你好世界\n")
+    raw = srt_path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" in raw
+    reparsed = parse_srt(srt_path.read_text(encoding="utf-8-sig"))
+    assert len(reparsed) == 1 and reparsed[0].text == "你好世界"
+
+    json_path = tmp_path / "demo.glossary.json"
+    write_srt_atomic(json_path, '{"ok": true}\n')
+    assert not json_path.read_bytes().startswith(b"\xef\xbb\xbf")
 
 
 def test_refine_cues_splits_overlong_segment():
