@@ -172,9 +172,9 @@ def clean_sensevoice_text(raw_text: str) -> tuple[str, str]:
     if detected_lang == "nospeech":
         return "", "nospeech"
     if has_non_speech_event and not has_speech_tag:
-        # Pure BGM / applause / laughter event without actual speech
+        # Pure BGM / applause / laughter event without any meaningful words
         stripped_preview = SENSEVOICE_TAG_RE.sub("", raw_text or "").strip()
-        if not has_meaningful_speech(stripped_preview) or len(stripped_preview) <= 2:
+        if not has_meaningful_speech(stripped_preview):
             return "", "nospeech"
 
     cleaned = SENSEVOICE_TAG_RE.sub("", raw_text or "")

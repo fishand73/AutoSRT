@@ -34,10 +34,11 @@ def test_clean_sensevoice_tags_and_lang():
     assert zh_text == "今天天气真不错。"
     assert zh_lang == "zh"
 
-    # Drop <|nospeech|>, BGM-only, and pure punctuation junk
+    # Drop <|nospeech|>, BGM-only, and pure punctuation junk, but KEEP real short words over BGM
     assert clean_sensevoice_text("<|nospeech|><|EMO_UNKNOWN|><|BGM|>.")[0] == ""
     assert clean_sensevoice_text("<|ja|><|NEUTRAL|>。")[0] == ""
     assert clean_sensevoice_text("<|ja|><|NEUTRAL|>...")[0] == ""
+    assert clean_sensevoice_text("<|ja|><|NEUTRAL|><|BGM|>いや")[0] == "いや"
 
     # Strip spurious BPE spaces between Japanese/CJK characters
     ja_text, ja_lang = clean_sensevoice_text("<|ja|><|NEUTRAL|><|Speech|>今どこ あんたバイト じゃ ない？")

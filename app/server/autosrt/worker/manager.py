@@ -581,13 +581,15 @@ class TaskWorkerManager:
                         stage_label="ffmpeg 正在抽取 16kHz 单声道音频...",
                         progress=10.0,
                     )
-                    self._log(task_id, "INFO", "extracting", f"ffmpeg 抽音 -> {wav_path.name} (16kHz mono)")
+                    enh_note = " + 人声动态增强" if cfg.asr.audio_enhance else ""
+                    self._log(task_id, "INFO", "extracting", f"ffmpeg 抽音 -> {wav_path.name} (16kHz mono{enh_note})")
                     await extract_audio_16k_mono(
                         video_path,
                         wav_path,
                         cfg.probe,
                         audio_ordinal=audio_ord,
                         nice_level=cfg.schedule.nice_level,
+                        audio_enhance=cfg.asr.audio_enhance,
                         cancel_check=lambda: self._is_cancelled(task_id),
                     )
                     self._update(task_id, progress=18.0)

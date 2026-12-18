@@ -166,7 +166,7 @@ class SenseVoiceEngine(BaseAsrEngine):
                 start_idx = int(seg.start)
                 seg_len = len(seg.samples)
                 vad.pop()
-                if seg_len >= int(0.15 * 16000):
+                if seg_len >= int(0.10 * 16000):
                     raw_spans.append((start_idx, start_idx + seg_len))
 
         with sf.SoundFile(str(wav_path), mode="r") as audio_file:

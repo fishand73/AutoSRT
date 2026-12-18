@@ -112,9 +112,10 @@ class AsrConfig(BaseModel):
     # SenseVoiceSmall (sherpa-onnx + Silero-VAD) settings
     sensevoice_model: Literal["sensevoice-int8", "sensevoice-fp32"] = "sensevoice-int8"
     sensevoice_use_itn: bool = True
-    vad_threshold: float = Field(default=0.45, ge=0.1, le=0.95)
+    audio_enhance: bool = True
+    vad_threshold: float = Field(default=0.35, ge=0.1, le=0.95)
     vad_min_silence_ms: int = Field(default=350, ge=100, le=3000)
-    vad_min_speech_ms: int = Field(default=250, ge=50, le=2000)
+    vad_min_speech_ms: int = Field(default=150, ge=50, le=2000)
     vad_max_speech_s: float = Field(default=8.0, ge=2.0, le=25.0)
 
     # faster-whisper (CTranslate2 + Silero-VAD) settings

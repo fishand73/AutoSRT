@@ -423,6 +423,18 @@ export function renderSettings(container, actions) {
     actions.saveSettings(patch);
   });
 
+  // Quick VAD sensitivity preset buttons inside ASR tab
+  container.querySelectorAll('[data-vad-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const [th, minSpeech, enh] = btn.dataset.vadPreset.split(':');
+      const form = container.querySelector('#settings-form');
+      if (form.querySelector('[name="asr.vad_threshold"]')) form.querySelector('[name="asr.vad_threshold"]').value = th;
+      if (form.querySelector('[name="asr.vad_min_speech_ms"]')) form.querySelector('[name="asr.vad_min_speech_ms"]').value = minSpeech;
+      if (form.querySelector('[name="asr.audio_enhance"]')) form.querySelector('[name="asr.audio_enhance"]').checked = enh === '1';
+      toast(`已填入「${btn.textContent.trim()}」参数，点击保存生效`, 'info');
+    });
+  });
+
   // Watch dir & fnOS authorized folder actions inside schedule tab
   container.querySelector('#btn-set-refresh-auth')?.addEventListener('click', () => actions.refreshSettings());
   container.querySelector('#btn-set-browse-dir')?.addEventListener('click', () => {
@@ -496,10 +508,34 @@ function renderAsrTab(cfg) {
         </select>
       </div>
 
+      <div class="form-field full">
+        <div class="switch-row">
+          <div>
+            <strong>轻声台词人声动态增强（ffmpeg dynaudnorm · 强烈推荐）</strong>
+            <div class="small muted">抽音时自动滤除 80Hz 以下低频嗡嗡底噪并动态提亮轻声/耳语台词（最多 +20dB 防削波），大幅减少轻声漏句，几乎不增加抽音耗时</div>
+          </div>
+          <input type="checkbox" name="asr.audio_enhance" ${a.audio_enhance !== false ? 'checked' : ''} />
+        </div>
+      </div>
+
+      <div class="form-field full">
+        <div class="preset-bar">
+          <span class="small muted" style="font-weight:600">VAD 灵敏度快捷预设：</span>
+          <button type="button" class="btn btn-sm btn-secondary" data-vad-preset="0.28:120:1">轻声/耳语高敏（阈值 0.28 + 动态增强）</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-vad-preset="0.35:150:1">默认均衡（阈值 0.35 + 动态增强）</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-vad-preset="0.55:220:1">强 BGM 抗噪（阈值 0.55）</button>
+        </div>
+      </div>
+
       <div class="form-field">
         <label>Silero-VAD 语音检测阈值 (0.1 ~ 0.95)</label>
         <input type="number" step="0.05" name="asr.vad_threshold" min="0.1" max="0.95" value="${a.vad_threshold}" />
-        <span class="form-hint">默认 0.5；背景音/BGM 嘈杂影片可调高至 0.6</span>
+        <span class="form-hint">数值越低越容易捕获轻声台词（默认 0.35；耳语多可设 0.25~0.30；强 BGM 可设 0.55）</span>
+      </div>
+      <div class="form-field">
+        <label>最短有效语音时长 (ms)</label>
+        <input type="number" name="asr.vad_min_speech_ms" min="50" max="2000" value="${a.vad_min_speech_ms ?? 150}" />
+        <span class="form-hint">默认 150ms，过大会漏掉短促单字/轻声应答</span>
       </div>
       <div class="form-field">
         <label>Silero-VAD 最大单句切分时长（秒）</label>
@@ -986,11 +1022,13 @@ function collectTabPatch(tab, form, draft) {
         unload_model_after_idle_s: num('asr.unload_model_after_idle_s', 300),
         sensevoice_model: val('asr.sensevoice_model'),
         whisper_model: val('asr.whisper_model'),
-        vad_threshold: num('asr.vad_threshold', 0.45),
+        vad_threshold: num('asr.vad_threshold', 0.35),
         vad_max_speech_s: num('asr.vad_max_speech_s', 8.0),
         vad_min_silence_ms: num('asr.vad_min_silence_ms', 350),
+        vad_min_speech_ms: num('asr.vad_min_speech_ms', 150),
         whisper_beam_size: num('asr.whisper_beam_size', 5),
         sensevoice_use_itn: chk('asr.sensevoice_use_itn'),
+        audio_enhance: chk('asr.audio_enhance'),
       },
     };
   }
