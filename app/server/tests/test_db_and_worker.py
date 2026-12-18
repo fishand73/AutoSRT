@@ -46,7 +46,7 @@ def test_fastapi_endpoints_smoke(tmp_path: Path, monkeypatch):
         assert client.get("/app/autosrt/api/health").status_code == 200
         html_gw = client.get("/app/autosrt")
         assert html_gw.status_code == 200
-        assert 'href="/app/autosrt/static/css/fnos.css' in html_gw.text
+        assert "/app/autosrt/static/v/" in html_gw.text and "css/fnos.css" in html_gw.text
         assert client.get("/app/autosrt/static/css/fnos.css").status_code == 200
         status_resp = client.get("/api/system/status")
         assert status_resp.status_code == 200

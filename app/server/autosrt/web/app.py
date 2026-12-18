@@ -33,6 +33,17 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 logger = logging.getLogger("autosrt.web")
 
 
+class NoCacheStaticFiles(StaticFiles):
+    """StaticFiles subclass that disables browser heuristic caching so upgrades apply immediately in fnOS iframe."""
+
+    async def get_response(self, path: str, scope: dict[str, Any]):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response
+
+
 class GatewayPrefixMiddleware:
     """
     ASGI middleware supporting BOTH fnOS Unified Gateway (/app/autosrt) and local dev (/).
@@ -169,7 +180,13 @@ def create_app(
         }
 
     if STATIC_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        # Versioned mount busts browser cache for ALL relative ES module imports automatically on every upgrade
+        app.mount(
+            f"/static/v/{__version__}",
+            NoCacheStaticFiles(directory=str(STATIC_DIR)),
+            name="static_versioned",
+        )
+        app.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
         @app.get("/")
         async def index(request: Request):
@@ -182,10 +199,16 @@ def create_app(
                 raise HTTPException(status_code=404, detail="API endpoint not found")
             if full_path.startswith("static/"):
                 rel = full_path[len("static/") :]
+                if rel.startswith(f"v/{__version__}/"):
+                    rel = rel[len(f"v/{__version__}/") :]
                 cand = (STATIC_DIR / rel).resolve()
                 if str(cand).startswith(str(STATIC_DIR.resolve())) and cand.exists() and cand.is_file():
                     media_type, _ = mimetypes.guess_type(str(cand))
-                    return FileResponse(str(cand), media_type=media_type)
+                    return FileResponse(
+                        str(cand),
+                        media_type=media_type,
+                        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+                    )
                 raise HTTPException(status_code=404, detail="Static asset not found")
             cand = (STATIC_DIR / full_path).resolve()
             if str(cand).startswith(str(STATIC_DIR.resolve())) and cand.exists() and cand.is_file():

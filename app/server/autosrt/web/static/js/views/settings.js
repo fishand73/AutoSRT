@@ -569,7 +569,11 @@ function renderLlmTab(cfg, draft) {
                     </div>
                   </div>
                   <div class="provider-actions">
-                    ${!isActive ? `<button type="button" class="btn btn-sm btn-secondary" data-p-active="${esc(p.id)}">设为主用</button>` : ''}
+                    ${
+                      isActive
+                        ? '<button type="button" class="btn btn-sm btn-primary" disabled>当前主用</button>'
+                        : `<button type="button" class="btn btn-sm btn-secondary" data-p-active="${esc(p.id)}">设为主用</button>`
+                    }
                     <button type="button" class="btn btn-sm btn-secondary" data-p-test="${esc(p.id)}">测试</button>
                     <button type="button" class="btn btn-sm btn-ghost" data-p-edit="${esc(p.id)}">${isEditing ? '收起' : '编辑'}</button>
                     <button type="button" class="btn btn-sm btn-ghost" data-p-move="${esc(p.id)}:up" ${idx === 0 ? 'disabled' : ''} title="提高备用优先级">↑</button>
@@ -638,7 +642,12 @@ function renderLlmTab(cfg, draft) {
                             </div>
                           </div>
                         </div>
-                        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
+                        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:10px">
+                          ${
+                            !isActive
+                              ? `<button type="button" class="btn btn-sm btn-secondary" data-p-active="${esc(p.id)}">设为主用</button>`
+                              : ''
+                          }
                           <button type="button" class="btn btn-sm btn-secondary" data-p-test="${esc(p.id)}">测试此 Provider</button>
                           <button type="button" class="btn btn-sm btn-primary" data-p-done="${esc(p.id)}">完成编辑</button>
                         </div>
