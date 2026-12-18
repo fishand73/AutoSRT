@@ -12,6 +12,7 @@ export function renderModels(container, actions) {
   const models = data.models || [];
   const svModels = models.filter((m) => m.engine === 'sensevoice');
   const fwModels = models.filter((m) => m.engine === 'faster_whisper');
+  const diarModels = models.filter((m) => m.engine === 'diarization');
 
   const renderPkgBadge = (engine) => {
     const inst = installs[engine];
@@ -107,6 +108,14 @@ export function renderModels(container, actions) {
           <span class="small muted mono">目录：${esc(data.models_dir)}</span>
         </div>
         <div class="grid-3">${svModels.map(renderModelCard).join('')}</div>
+      </section>
+
+      <section class="stack" style="gap:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <h3 style="margin:0;font-size:15px">说话人声纹分离模型（可选增强 · SenseVoice / Whisper 通用）</h3>
+          <span class="small muted">开启「系统设置 → 本地 ASR → 声纹说话人分离」后生效</span>
+        </div>
+        <div class="grid-3">${diarModels.map(renderModelCard).join('')}</div>
       </section>
 
       <section class="stack" style="gap:10px">

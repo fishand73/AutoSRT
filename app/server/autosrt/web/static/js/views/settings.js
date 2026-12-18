@@ -4,7 +4,7 @@ const TABS = [
   { key: 'asr', label: '本地 ASR 引擎' },
   { key: 'llm', label: '两段式 AI 翻译' },
   { key: 'output', label: '字幕输出与跳过规则' },
-  { key: 'schedule', label: '监听与 N100 性能调度' },
+  { key: 'schedule', label: '监听与性能调度' },
 ];
 
 const LLM_PRESETS = {
@@ -560,6 +560,26 @@ function renderAsrTab(cfg) {
           <input type="checkbox" name="asr.sensevoice_use_itn" ${a.sensevoice_use_itn ? 'checked' : ''} />
         </div>
       </div>
+
+      <div class="form-field full">
+        <div class="switch-row">
+          <div>
+            <strong>启用本地声纹说话人分离（3D-Speaker CAM++ · 可选）</strong>
+            <div class="small muted">识别不同说话人并标记 [S1]/[S2]，帮助 AI 翻译更准确把握多人对话的人称、性别语气与问答衔接；需先在「引擎与模型」下载 3D-Speaker CAM++ 模型（~27MB），未下载时自动跳过</div>
+          </div>
+          <input type="checkbox" name="asr.diarization_enabled" ${a.diarization_enabled ? 'checked' : ''} />
+        </div>
+      </div>
+      <div class="form-field">
+        <label>最大说话人数上限 (2 ~ 12)</label>
+        <input type="number" name="asr.diarization_max_speakers" min="2" max="12" value="${a.diarization_max_speakers ?? 6}" />
+        <span class="form-hint">常规双人/多人影视剧设 4~6；播客或群像剧可调高至 8~10</span>
+      </div>
+      <div class="form-field">
+        <label>声纹聚类相似度阈值 (0.25 ~ 0.85)</label>
+        <input type="number" step="0.02" name="asr.diarization_threshold" min="0.25" max="0.85" value="${a.diarization_threshold ?? 0.52}" />
+        <span class="form-hint">默认 0.52；数值越高分人越细，若同一人被误拆成多人可调低至 0.45</span>
+      </div>
     </div>
   `;
 }
@@ -824,6 +844,15 @@ function renderOutputTab(cfg) {
         <input type="number" name="output.wrap_line_chars" min="0" max="80" value="${o.wrap_line_chars ?? 22}" />
         <span class="form-hint">中文字幕推荐 22 字：超长台词自动在中间标点处折成两行，并清理句末多余句号与杂音行</span>
       </div>
+      <div class="form-field">
+        <label>字幕说话人显示方式（开启声纹分离时生效）</label>
+        <select name="output.speaker_display">
+          <option value="none" ${(o.speaker_display || 'none') === 'none' ? 'selected' : ''}>不显示标签（推荐 · 仅辅助 AI 翻译人称与语气）</option>
+          <option value="dash" ${o.speaker_display === 'dash' ? 'selected' : ''}>换人时行首加 “- ”（电影 / Netflix 对白风格）</option>
+          <option value="label" ${o.speaker_display === 'label' ? 'selected' : ''}>行首显示 [角色名] 或 [S1]（访谈 / 播客 / 会议）</option>
+        </select>
+        <span class="form-hint">无论选择哪项，原文字幕 .orig.srt 均会保留 [S1]/[S2] 便于后续仅重译复用</span>
+      </div>
 
       <div class="form-field full">
         <div class="switch-row">
@@ -1029,6 +1058,9 @@ function collectTabPatch(tab, form, draft) {
         whisper_beam_size: num('asr.whisper_beam_size', 5),
         sensevoice_use_itn: chk('asr.sensevoice_use_itn'),
         audio_enhance: chk('asr.audio_enhance'),
+        diarization_enabled: chk('asr.diarization_enabled'),
+        diarization_max_speakers: num('asr.diarization_max_speakers', 6),
+        diarization_threshold: num('asr.diarization_threshold', 0.52),
       },
     };
   }
@@ -1072,6 +1104,7 @@ function collectTabPatch(tab, form, draft) {
         zh_suffix: val('output.zh_suffix').trim() || '.zh.srt',
         bilingual_suffix: val('output.bilingual_suffix').trim() || '.zh-en.srt',
         wrap_line_chars: num('output.wrap_line_chars', 22),
+        speaker_display: val('output.speaker_display') || 'none',
         keep_orig_srt: chk('output.keep_orig_srt'),
         use_nfo_metadata: chk('output.use_nfo_metadata'),
       },

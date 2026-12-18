@@ -48,6 +48,7 @@ class SubtitleEditItem(BaseModel):
     end: float
     text: str
     translated: str = ""
+    speaker: str = ""
 
 
 class SubtitleSaveRequest(BaseModel):
@@ -222,7 +223,7 @@ async def get_task_subtitles(request: Request, task_id: str) -> dict[str, Any]:
         p = Path(out_p)
         if p.exists() and not p.name.endswith(".orig.srt"):
             trans_path_str = str(p)
-            trans_cues = parse_srt(p.read_text(encoding="utf-8", errors="ignore"))
+            trans_cues = parse_srt(p.read_text(encoding="utf-8", errors="ignore"), parse_speaker_tag=False)
             break
 
     merged: list[dict[str, Any]] = []
@@ -253,6 +254,7 @@ async def get_task_subtitles(request: Request, task_id: str) -> dict[str, Any]:
                     "end": tc.end,
                     "text": orig_text or t_text,
                     "translated": t_text,
+                    "speaker": oc.speaker if oc is not None else "",
                 }
             )
     elif orig_cues:
@@ -264,6 +266,7 @@ async def get_task_subtitles(request: Request, task_id: str) -> dict[str, Any]:
                     "end": oc.end,
                     "text": oc.text,
                     "translated": "",
+                    "speaker": oc.speaker,
                 }
             )
 
@@ -293,6 +296,7 @@ async def save_task_subtitles(request: Request, task_id: str, body: SubtitleSave
             end=c.end,
             text=c.text,
             translated=c.translated or c.text,
+            speaker=c.speaker,
         )
         for i, c in enumerate(body.cues, start=1)
     ]
@@ -309,7 +313,10 @@ async def save_task_subtitles(request: Request, task_id: str, body: SubtitleSave
         written.append(str(bi_path))
 
     if task.get("orig_srt_path") and Path(task["orig_srt_path"]).exists():
-        write_srt_atomic(Path(task["orig_srt_path"]), render_srt(cues, use_translated=False))
+        write_srt_atomic(
+            Path(task["orig_srt_path"]),
+            render_srt(cues, use_translated=False, include_speaker=True),
+        )
 
     svc.db.update_task(task_id, output_srt_paths=written, segment_count=len(cues))
     svc.db.add_log(task_id, f"用户手动编辑并保存了 {len(cues)} 条字幕", level="INFO", stage="editor")

@@ -70,6 +70,18 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
         required_files=("model.onnx", "tokens.txt"),
         official_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2",
     ),
+    "speaker-campplus": ModelSpec(
+        id="speaker-campplus",
+        name="3D-Speaker CAM++ 声纹分离 (ONNX)",
+        engine="diarization",
+        description="轻量声纹特征提取模型（仅 ~27MB，中/英/日/韩通用），自动区分不同说话人 (S1/S2/S3…) 并注入两段式 AI 翻译，大幅提升多人对白人称与语气准确度。",
+        size_mb=27,
+        recommended_n100=True,
+        kind="single_file",
+        subdir="speaker",
+        required_files=("3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",),
+        official_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+    ),
     "whisper-tiny": ModelSpec(
         id="whisper-tiny",
         name="faster-whisper Tiny (INT8)",
@@ -134,8 +146,10 @@ MODEL_CATALOG: dict[str, ModelSpec] = {
 
 
 def check_engine_packages() -> dict[str, bool]:
+    has_sherpa = importlib.util.find_spec("sherpa_onnx") is not None
     return {
-        "sensevoice": importlib.util.find_spec("sherpa_onnx") is not None,
+        "sensevoice": has_sherpa,
+        "diarization": has_sherpa,
         "faster_whisper": importlib.util.find_spec("faster_whisper") is not None,
         "google_genai": importlib.util.find_spec("google.genai") is not None,
     }

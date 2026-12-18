@@ -27,6 +27,7 @@ LEADING_JUNK_PUNCT_RE = re.compile(r"^[，。、,.;:·\s]+")
 TRAILING_PERIOD_RE = re.compile(r"(?<!\.)[。\.]+$")
 ELLIPSIS_GUARD_RE = re.compile(r"(\.{2,}|…+)$")
 WRAP_BREAK_RE = re.compile(r"[，。？！、；：…\s]")
+SPEAKER_PREFIX_RE = re.compile(r"^\[(S\d+)\]\s*")
 
 # Isolated English/ASCII hallucination words emitted by multilingual ASR on non-English speech
 CROSS_LANG_ENGLISH_NOISE = {
@@ -95,6 +96,7 @@ class SubtitleCue:
     end: float
     text: str
     translated: str = ""
+    speaker: str = ""
 
 
 def normalize_asr_language_code(lang: str | None) -> str:
@@ -206,6 +208,11 @@ def clean_and_wrap_translated_text(
     if not cleaned:
         return ""
 
+    # Strip any accidental speaker tag echoed by LLM (e.g. "[S1] 你好")
+    cleaned = SPEAKER_PREFIX_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return ""
+
     if target_is_cjk:
         cleaned = CJK_INNER_SPACE_RE.sub("", cleaned)
 
@@ -296,8 +303,59 @@ def polish_translated_cues(
                 end=cue.end,
                 text=cue.text,
                 translated=cleaned,
+                speaker=cue.speaker,
             )
         )
+    return out
+
+
+def apply_speaker_display(
+    cues: Sequence[SubtitleCue],
+    *,
+    mode: str = "none",
+    speaker_names: dict[str, str] | None = None,
+) -> list[SubtitleCue]:
+    """
+    Format translated subtitles with optional speaker markers without mutating original cues:
+      - 'none': keep subtitle text clean (speaker tags still improved LLM translation)
+      - 'dash': prefix '- ' when speaker changes within 2.5s of the previous line (film/Netflix style)
+      - 'label': prefix '[角色名] ' (resolved from Pass 1 glossary) or '[S1] '
+    """
+    norm_mode = (mode or "none").strip().lower()
+    names = speaker_names or {}
+    out: list[SubtitleCue] = []
+    prev_cue: SubtitleCue | None = None
+
+    for cue in cues:
+        trans = (cue.translated or "").strip()
+        if trans and cue.speaker:
+            if norm_mode == "dash":
+                if (
+                    prev_cue is not None
+                    and prev_cue.speaker
+                    and cue.speaker != prev_cue.speaker
+                    and (cue.start - prev_cue.end) <= 2.5
+                    and not trans.startswith(("- ", "—", "－"))
+                ):
+                    trans = f"- {trans}"
+            elif norm_mode == "label":
+                label = (names.get(cue.speaker) or "").strip() or cue.speaker
+                prefix = f"[{label}]"
+                if not trans.startswith(prefix):
+                    trans = f"{prefix} {trans}"
+
+        out.append(
+            SubtitleCue(
+                index=cue.index,
+                start=cue.start,
+                end=cue.end,
+                text=cue.text,
+                translated=trans if cue.translated else cue.translated,
+                speaker=cue.speaker,
+            )
+        )
+        if trans:
+            prev_cue = cue
     return out
 
 
@@ -336,7 +394,16 @@ def refine_cues(
             duration = 1.8
 
         if len(text) <= max_chars and duration <= max_duration:
-            refined.append(SubtitleCue(index=0, start=start, end=end, text=text, translated=cue.translated))
+            refined.append(
+                SubtitleCue(
+                    index=0,
+                    start=start,
+                    end=end,
+                    text=text,
+                    translated=cue.translated,
+                    speaker=cue.speaker,
+                )
+            )
             continue
 
         parts = [p.strip() for p in SENTENCE_SPLIT_RE.split(text) if p.strip()]
@@ -361,7 +428,15 @@ def refine_cues(
         for idx, part in enumerate(merged):
             share = duration * (max(1, len(part)) / total_len)
             seg_end = end if idx == len(merged) - 1 else min(end, cursor + max(0.4, share))
-            refined.append(SubtitleCue(index=0, start=cursor, end=max(cursor + 0.15, seg_end), text=part))
+            refined.append(
+                SubtitleCue(
+                    index=0,
+                    start=cursor,
+                    end=max(cursor + 0.15, seg_end),
+                    text=part,
+                    speaker=cue.speaker,
+                )
+            )
             cursor = seg_end
 
     # Ensure strictly monotonic timestamps and 1-based contiguous indices
@@ -399,8 +474,8 @@ def _split_by_length(text: str, max_chars: int) -> list[str]:
     return [text[i : i + max_chars].strip() for i in range(0, len(text), max_chars) if text[i : i + max_chars].strip()]
 
 
-def parse_srt(content: str) -> list[SubtitleCue]:
-    """Parse SRT text cleanly, handling UTF-8 BOM, CRLF, and multi-line cues."""
+def parse_srt(content: str, *, parse_speaker_tag: bool = True) -> list[SubtitleCue]:
+    """Parse SRT text cleanly, handling UTF-8 BOM, CRLF, multi-line cues, and optional [S1] speaker tags."""
     text = (content or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     blocks = re.split(r"\n{2,}", text.strip())
     cues: list[SubtitleCue] = []
@@ -427,13 +502,27 @@ def parse_srt(content: str) -> list[SubtitleCue]:
         if not body:
             continue
 
-        cues.append(SubtitleCue(index=len(cues) + 1, start=start, end=end, text=body))
+        speaker = ""
+        if parse_speaker_tag:
+            sp_match = SPEAKER_PREFIX_RE.match(body)
+            if sp_match:
+                speaker = sp_match.group(1)
+                body = body[sp_match.end() :].strip()
+                if not body:
+                    continue
+
+        cues.append(SubtitleCue(index=len(cues) + 1, start=start, end=end, text=body, speaker=speaker))
 
     return cues
 
 
-def render_srt(cues: list[SubtitleCue], *, use_translated: bool = False) -> str:
-    """Serialize cues into UTF-8 SRT content."""
+def render_srt(
+    cues: list[SubtitleCue],
+    *,
+    use_translated: bool = False,
+    include_speaker: bool = False,
+) -> str:
+    """Serialize cues into UTF-8 SRT content (optionally persisting [S1] speaker tags on original SRT)."""
     out: list[str] = []
     idx = 0
     for cue in cues:
@@ -445,6 +534,8 @@ def render_srt(cues: list[SubtitleCue], *, use_translated: bool = False) -> str:
             body = (cue.text or "").strip()
             if not body:
                 continue
+            if include_speaker and cue.speaker:
+                body = f"[{cue.speaker}] {body}"
         idx += 1
         out.append(
             f"{idx}\n"

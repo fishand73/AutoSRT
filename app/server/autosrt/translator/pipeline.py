@@ -362,6 +362,7 @@ class TwoPassTranslator:
                     end=cue.end,
                     text=cue.text,
                     translated=trans_text,
+                    speaker=cue.speaker,
                 )
             )
 

@@ -11,11 +11,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from ..asr import AsrEngineManager
+from ..asr import AsrEngineManager, diarize_cues
 from ..config import AppConfig, ConfigManager
 from ..db import Database, utc_now_iso
 from ..media import (
     SubtitleCue,
+    apply_speaker_display,
     extract_audio_16k_mono,
     normalize_asr_language_code,
     parse_srt,
@@ -26,7 +27,7 @@ from ..media import (
     render_srt,
     write_srt_atomic,
 )
-from ..translator import GlossaryResult, SharedProviderPool, TwoPassTranslator
+from ..translator import GlossaryResult, SharedProviderPool, TwoPassTranslator, extract_speaker_name_map
 
 
 logger = logging.getLogger("autosrt.worker")
@@ -511,6 +512,14 @@ class TaskWorkerManager:
                     )
                 if not cues:
                     raise RuntimeError(f"原文字幕清洗后无有效对白：{orig_srt_path}")
+                spk_count = len({c.speaker for c in cues if c.speaker})
+                if spk_count:
+                    self._log(
+                        task_id,
+                        "INFO",
+                        "transcribing",
+                        f"已从原文字幕复用 {spk_count} 位说话人声纹标签（用于辅助翻译人称与语气）",
+                    )
                 self._update(
                     task_id,
                     orig_srt_path=str(orig_srt_path),
@@ -629,8 +638,10 @@ class TaskWorkerManager:
                         f"启动本地 ASR 引擎：{cfg.asr.engine} (threads={cfg.asr.cpu_threads})",
                     )
 
+                    asr_span = 36.0 if cfg.asr.diarization_enabled else 42.0
+
                     def _asr_progress(pct: float, label: str) -> None:
-                        overall = 20.0 + (pct / 100.0) * 42.0
+                        overall = 20.0 + (pct / 100.0) * asr_span
                         self._threadsafe_update(task_id, progress=round(overall, 1), stage_label=label)
 
                     audio_lang_hint = normalize_asr_language_code(selected_audio.language if selected_audio else "")
@@ -650,13 +661,63 @@ class TaskWorkerManager:
                     cues = asr_result.cues
                     detected_lang = asr_result.detected_language
 
+                    if not cues:
+                        if cfg.output.clean_audio_temp and wav_path.exists():
+                            wav_path.unlink(missing_ok=True)
+                        raise RuntimeError("ASR 未识别到有效人声对白（可能为纯音乐或静音片段）")
+
+                    if cfg.asr.diarization_enabled:
+                        self._update(
+                            task_id,
+                            status="transcribing",
+                            stage_label="正在执行 3D-Speaker CAM++ 声纹说话人分离...",
+                            progress=56.5,
+                        )
+                        self._log(
+                            task_id,
+                            "INFO",
+                            "transcribing",
+                            f"启动本地声纹说话人分离（3D-Speaker CAM++，阈值={cfg.asr.diarization_threshold:.2f}，上限={cfg.asr.diarization_max_speakers}人）",
+                        )
+
+                        def _diar_progress(pct: float, label: str) -> None:
+                            overall = 56.5 + (pct / 100.0) * 5.0
+                            self._threadsafe_update(task_id, progress=round(overall, 1), stage_label=label)
+
+                        d_res = await asyncio.to_thread(
+                            diarize_cues,
+                            wav_path,
+                            cues,
+                            self.config_manager.paths.models_dir,
+                            cpu_threads=cfg.asr.cpu_threads,
+                            threshold=cfg.asr.diarization_threshold,
+                            max_speakers=cfg.asr.diarization_max_speakers,
+                            progress_cb=_diar_progress,
+                            cancel_check=lambda: self._is_cancelled(task_id),
+                        )
+                        if d_res.skipped_reason:
+                            self._log(
+                                task_id,
+                                "WARN",
+                                "transcribing",
+                                f"说话人声纹分离已跳过（不影响字幕生成）：{d_res.skipped_reason}",
+                            )
+                        else:
+                            spk_summary = ", ".join(f"{k}: {v}句" for k, v in d_res.speaker_counts.items())
+                            self._log(
+                                task_id,
+                                "INFO",
+                                "transcribing",
+                                f"声纹说话人分离完成：识别 {d_res.speaker_count} 位说话人（{spk_summary}）",
+                            )
+
                     if cfg.output.clean_audio_temp and wav_path.exists():
                         wav_path.unlink(missing_ok=True)
 
-                    if not cues:
-                        raise RuntimeError("ASR 未识别到有效人声对白（可能为纯音乐或静音片段）")
-
-                    write_srt_atomic(orig_srt_path, render_srt(cues, use_translated=False))
+                    write_srt_atomic(
+                        orig_srt_path,
+                        render_srt(cues, use_translated=False, include_speaker=True),
+                    )
                     self._log(
                         task_id,
                         "INFO",
@@ -789,16 +850,26 @@ class TaskWorkerManager:
             stem_base = video_path.parent / video_path.stem
 
             if should_translate or source_is_zh:
+                speaker_names = extract_speaker_name_map(glossary_obj)
+                output_cues = (
+                    apply_speaker_display(
+                        cues,
+                        mode=cfg.output.speaker_display,
+                        speaker_names=speaker_names,
+                    )
+                    if cfg.output.speaker_display != "none"
+                    else cues
+                )
                 mode = cfg.output.format_mode
                 if mode in ("zh", "both") or source_is_zh:
                     zh_path = Path(f"{stem_base}{cfg.output.zh_suffix}")
-                    write_srt_atomic(zh_path, render_srt(cues, use_translated=True))
+                    write_srt_atomic(zh_path, render_srt(output_cues, use_translated=True))
                     output_paths.append(str(zh_path))
                 if mode in ("bilingual_zh_top", "bilingual_orig_top", "both") and not source_is_zh:
                     bi_path = Path(f"{stem_base}{cfg.output.bilingual_suffix}")
                     write_srt_atomic(
                         bi_path,
-                        render_bilingual_srt(cues, zh_on_top=(mode != "bilingual_orig_top")),
+                        render_bilingual_srt(output_cues, zh_on_top=(mode != "bilingual_orig_top")),
                     )
                     output_paths.append(str(bi_path))
             else:

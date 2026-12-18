@@ -11,6 +11,7 @@ from .llm_client import (
     SharedProviderPool,
 )
 from .pipeline import TranslationOutcome, TwoPassTranslator
+from .prompts import extract_speaker_name_map
 from .schemas import ChunkTranslationResult, GlossaryEntry, GlossaryResult, TranslatedLine
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "TranslatedLine",
     "TranslationOutcome",
     "TwoPassTranslator",
+    "extract_speaker_name_map",
 ]

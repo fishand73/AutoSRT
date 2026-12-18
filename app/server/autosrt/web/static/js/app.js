@@ -11,7 +11,7 @@ const PAGE_META = {
   tasks: ['任务队列', '实时进度监控、全局名词表编辑与双栏字幕微调'],
   libraries: ['监听与媒体库', 'watchdog 实时监听 · 飞牛授权目录与字幕健康体检'],
   models: ['引擎与模型', 'SenseVoiceSmall INT8 / faster-whisper 双引擎与国内镜像管理'],
-  settings: ['系统设置', '针对 Intel N100 调优的 ASR、LLM 两段式翻译与性能调度'],
+  settings: ['系统设置', ''],
 };
 
 let modelPollTimer = null;
@@ -24,7 +24,9 @@ const actions = {
     });
     const [title, sub] = PAGE_META[route] || PAGE_META.dashboard;
     document.getElementById('page-title').textContent = title;
-    document.getElementById('page-subtitle').textContent = sub;
+    const subEl = document.getElementById('page-subtitle');
+    subEl.textContent = sub || '';
+    subEl.classList.toggle('hidden', !sub);
 
     if (route === 'models') {
       actions.refreshModels();
@@ -601,9 +603,9 @@ function renderDrawerContent() {
           ${cues
             .map(
               (c, idx) => `
-              <div class="sub-row" data-sub-idx="${idx}" data-sub-search="${esc((c.text + ' ' + c.translated).toLowerCase())}">
+              <div class="sub-row" data-sub-idx="${idx}" data-sub-search="${esc(((c.speaker || '') + ' ' + c.text + ' ' + c.translated).toLowerCase())}">
                 <div class="sub-time">
-                  <div>#${c.index}</div>
+                  <div>#${c.index}${c.speaker ? ` <span class="pill pill-blue-soft" style="padding:1px 5px;font-size:10px">${esc(c.speaker)}</span>` : ''}</div>
                   <div>${fmtSrtTime(c.start)}</div>
                   <div>${fmtSrtTime(c.end)}</div>
                 </div>

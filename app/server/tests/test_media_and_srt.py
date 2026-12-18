@@ -2,6 +2,9 @@
 
 from pathlib import Path
 
+import numpy as np
+
+from autosrt.asr.diarizer import cluster_speaker_embeddings, diarize_cues
 from autosrt.asr.sensevoice import expand_padded_spans
 from autosrt.config import ProbeConfig
 from autosrt.media.probe import (
@@ -11,6 +14,7 @@ from autosrt.media.probe import (
 )
 from autosrt.media.srt import (
     SubtitleCue,
+    apply_speaker_display,
     clean_and_wrap_translated_text,
     clean_sensevoice_text,
     format_srt_timestamp,
@@ -217,3 +221,82 @@ def test_read_sibling_nfo(tmp_path: Path):
     ctx = nfo.to_prompt_context()
     assert "Severance" in ctx
     assert "Mark Scout" in ctx
+
+
+def test_speaker_diarization_clustering_and_srt_roundtrip(tmp_path: Path):
+    # 3 well-separated synthetic speaker embeddings with different total speaking durations
+    rng = np.random.default_rng(42)
+    base_a = np.zeros(16, dtype=np.float32)
+    base_a[0] = 1.0
+    base_b = np.zeros(16, dtype=np.float32)
+    base_b[5] = 1.0
+    base_c = np.zeros(16, dtype=np.float32)
+    base_c[10] = 1.0
+
+    # Speaker B speaks longest (6*2.0 = 12s), A is second (4*2.0 = 8s), C is third (3*1.2 = 3.6s)
+    embs = []
+    durs = []
+    expected_group = []
+    for _ in range(4):
+        embs.append(base_a + rng.normal(0, 0.04, size=16).astype(np.float32))
+        durs.append(2.0)
+        expected_group.append("A")
+    for _ in range(6):
+        embs.append(base_b + rng.normal(0, 0.04, size=16).astype(np.float32))
+        durs.append(2.0)
+        expected_group.append("B")
+    for _ in range(3):
+        embs.append(base_c + rng.normal(0, 0.04, size=16).astype(np.float32))
+        durs.append(1.2)
+        expected_group.append("C")
+
+    labels = cluster_speaker_embeddings(np.vstack(embs), durs, threshold=0.52, max_speakers=6)
+    assert len(set(labels)) == 3
+    # Longest speaker B -> 0 (S1), second A -> 1 (S2), third C -> 2 (S3)
+    assert set(labels[4:10]) == {0}
+    assert set(labels[0:4]) == {1}
+    assert set(labels[10:13]) == {2}
+
+    # max_speakers=2 caps output to <= 2 clusters
+    capped = cluster_speaker_embeddings(np.vstack(embs), durs, threshold=0.52, max_speakers=2)
+    assert len(set(capped)) <= 2
+
+    # Missing model skips gracefully instead of raising
+    cues_skip = [SubtitleCue(index=1, start=0.0, end=2.0, text="Hello")]
+    res = diarize_cues(tmp_path / "missing.wav", cues_skip, tmp_path)
+    assert res.skipped_reason != ""
+
+    # .orig.srt [S1]/[S2] round-trip & accidental LLM [S1] echo stripping
+    cues = [
+        SubtitleCue(index=1, start=1.0, end=3.0, text="Where are you?", translated="[S1] 你在哪里？", speaker="S1"),
+        SubtitleCue(index=2, start=3.5, end=5.0, text="Right here.", translated="就在这里。", speaker="S2"),
+        SubtitleCue(index=3, start=10.0, end=12.0, text="Okay.", translated="好的。", speaker="S1"),
+    ]
+    orig_with_spk = render_srt(cues, use_translated=False, include_speaker=True)
+    assert "[S1] Where are you?" in orig_with_spk
+    assert "[S2] Right here." in orig_with_spk
+    reparsed = parse_srt(orig_with_spk)
+    assert [c.speaker for c in reparsed] == ["S1", "S2", "S1"]
+    assert reparsed[0].text == "Where are you?"
+
+    # refine_cues preserves speaker tags
+    refined = refine_cues(reparsed, dominant_lang="en")
+    assert [c.speaker for c in refined] == ["S1", "S2", "S1"]
+
+    # clean_and_wrap strips accidental [S1] echoed by LLM
+    polished = polish_translated_cues(cues, target_language="简体中文", max_line_len=22)
+    assert polished[0].translated == "你在哪里？"
+    assert [c.speaker for c in polished] == ["S1", "S2", "S1"]
+
+    # apply_speaker_display modes: none / dash / label
+    disp_none = apply_speaker_display(polished, mode="none")
+    assert disp_none[1].translated == "就在这里"
+
+    disp_dash = apply_speaker_display(polished, mode="dash")
+    assert disp_dash[0].translated == "你在哪里？"
+    assert disp_dash[1].translated == "- 就在这里"  # gap 0.5s <= 2.5s -> dash
+    assert disp_dash[2].translated == "好的"  # gap 5.0s > 2.5s -> no dash
+
+    disp_label = apply_speaker_display(polished, mode="label", speaker_names={"S1": "女主"})
+    assert disp_label[0].translated == "[女主] 你在哪里？"
+    assert disp_label[1].translated == "[S2] 就在这里"

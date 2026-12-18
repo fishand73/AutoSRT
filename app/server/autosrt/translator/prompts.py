@@ -19,8 +19,12 @@ STYLE_GUIDES: dict[str, str] = {
 
 
 def compress_script_for_glossary(cues: Sequence[SubtitleCue], max_chars: int = 75000) -> str:
-    """Compress full .orig.srt cues (stripping timestamps) for Pass 1 global context analysis."""
-    lines = [f"[{c.index}] {c.text.strip()}" for c in cues if c.text.strip()]
+    """Compress full .orig.srt cues (stripping timestamps, keeping [S1] speaker tags if present) for Pass 1."""
+    lines = [
+        f"[{c.index}][{c.speaker}] {c.text.strip()}" if c.speaker else f"[{c.index}] {c.text.strip()}"
+        for c in cues
+        if c.text.strip()
+    ]
     joined = "\n".join(lines)
     if len(joined) <= max_chars:
         return joined
@@ -64,6 +68,13 @@ def build_pass1_prompts(
 ) -> tuple[str, str]:
     """Construct System + User prompt for Pass 1: global plot synopsis + character/proper-noun glossary."""
     style_desc = STYLE_GUIDES.get(style_preset, STYLE_GUIDES["film_natural"])
+    has_speakers = any(c.speaker for c in cues)
+    speaker_rule = (
+        '5. 【声纹说话人分析】原文字幕中带有 [S1]、[S2] 等声纹说话人编号。请结合对话内容推断各主要说话人的身份/称呼/性别语气，'
+        '并按 {"source": "S1", "target": "角色名或身份称呼", "category": "character", "notes": "性别与说话风格"} 写入 glossary 对照表，便于后续翻译精准把握人称与语气。\n'
+        if has_speakers
+        else ""
+    )
     system_prompt = (
         "你是资深影视字幕组总监兼术语统筹专家。你将通读整部视频的原文字幕脚本（无时间轴压缩版），"
         "在正式分块翻译前完成全局分析，输出一份高质量的“剧情梗概 + 角色名/专有名词对照表”。\n"
@@ -74,8 +85,9 @@ def build_pass1_prompts(
         "4. 必须只输出合法 JSON，严格符合给定字段：\n"
         '   {"title_guess": "", "genre": "", "synopsis": "", "tone_guide": "", '
         '"glossary": [{"source": "", "target": "", "category": "character|location|organization|title|term", "notes": ""}]}\n'
-        f"目标语言：{target_language}\n"
-        f"翻译风格参考：{style_desc}"
+        + speaker_rule
+        + f"目标语言：{target_language}\n"
+        + f"翻译风格参考：{style_desc}"
     )
     if custom_prompt.strip():
         system_prompt += f"\n用户附加要求：{custom_prompt.strip()}"
@@ -120,6 +132,19 @@ def format_glossary_block(glossary: GlossaryResult) -> str:
     return "\n\n".join(sections)
 
 
+def extract_speaker_name_map(glossary: GlossaryResult | None) -> dict[str, str]:
+    """Extract S1/S2/... -> character name mappings produced by Pass 1 glossary."""
+    if glossary is None or not glossary.glossary:
+        return {}
+    mapping: dict[str, str] = {}
+    for item in glossary.glossary:
+        src = (item.source or "").strip().strip("[]").upper()
+        tgt = (item.target or "").strip()
+        if src.startswith("S") and src[1:].isdigit() and tgt and tgt.upper() != src:
+            mapping[src] = tgt
+    return mapping
+
+
 def build_pass2_prompts(
     *,
     glossary: GlossaryResult,
@@ -131,6 +156,12 @@ def build_pass2_prompts(
 ) -> tuple[str, str]:
     """Construct System + User prompt for Pass 2: chunked JSON translation with glossary + 5-line context."""
     style_desc = STYLE_GUIDES.get(style_preset, STYLE_GUIDES["film_natural"])
+    has_speakers = any(c.speaker for c in target_cues) or any(c.speaker for c in context_cues)
+    speaker_rule = (
+        "6. 【多说话人语气衔接】输入项包含 speaker 字段（如 S1、S2）表示不同说话人的声纹编号。请结合全局对照表与前文说话人切换，准确把握人物性别语气、你/我/他指代与问答衔接；严禁把 [S1] 或 S1 等编号输出到译文 text 字段中。\n"
+        if has_speakers
+        else ""
+    )
     system_prompt = (
         f"你是资深影视字幕翻译与校对专家，请将提供的原文字幕分块精准翻译为{target_language}。\n"
         "注意：输入文本来自本地语音识别（ASR），可能存在同音错别字、断词空格、句首轻微吞字、背景音幻觉或偶发中/英/韩串台乱码。\n"
@@ -141,14 +172,17 @@ def build_pass2_prompts(
         "4. 【字幕标点规范】中文字幕句末不要加句号“。”，仅在需要表达语气时保留“？”、“！”或“……”；避免书面腔与冗余废字。\n"
         "5. 【严格对齐输出】输出必须包含输入待译列表中的每一条 id（含设为空字符串的条目），不合并、不拆分、不遗漏、不改动 id；严禁输出 Markdown 解释或额外文字，只输出严格 JSON：\n"
         '   {"translations": [{"id": 1, "text": "译文"}, ...]}\n'
-        f"风格准则：{style_desc}"
+        + speaker_rule
+        + f"风格准则：{style_desc}"
     )
     if custom_prompt.strip():
         system_prompt += f"\n用户附加要求：{custom_prompt.strip()}"
 
     glossary_block = format_glossary_block(glossary)
     context_lines = [
-        f"[{c.index}] {c.text.strip()}" for c in context_cues if c.text.strip()
+        f"[{c.index}][{c.speaker}] {c.text.strip()}" if c.speaker else f"[{c.index}] {c.text.strip()}"
+        for c in context_cues
+        if c.text.strip()
     ]
     context_block = (
         "\n".join(context_lines)
@@ -156,7 +190,14 @@ def build_pass2_prompts(
         else "（本分块为片头第一块，无前文上下文）"
     )
 
-    items_payload = [{"id": c.index, "text": c.text.strip()} for c in target_cues]
+    items_payload = [
+        (
+            {"id": c.index, "speaker": c.speaker, "text": c.text.strip()}
+            if c.speaker
+            else {"id": c.index, "text": c.text.strip()}
+        )
+        for c in target_cues
+    ]
     user_prompt = (
         f"=== 全局背景与名词对照表 ===\n{glossary_block}\n\n"
         f"=== 前 {len(context_lines)} 句历史上下文（仅供衔接参考，请勿输出） ===\n{context_block}\n\n"

@@ -19,6 +19,7 @@ from autosrt.translator.llm_client import (
     normalize_gemini_model,
 )
 from autosrt.translator.pipeline import TwoPassTranslator
+from autosrt.translator.prompts import extract_speaker_name_map
 from autosrt.translator.schemas import ChunkTranslationResult, GlossaryEntry, GlossaryResult, TranslatedLine
 
 
@@ -331,3 +332,50 @@ async def test_two_pass_translation_with_context_and_self_healing():
     assert "[16] Line 16" in chunk2_prompt
     assert "[20] Line 20" in chunk2_prompt
     assert "[15] Line 15" not in chunk2_prompt
+
+
+@pytest.mark.asyncio
+async def test_two_pass_translation_injects_speaker_tags_into_prompts():
+    cfg = AppConfig()
+    cfg.llm.chunk_size = 20
+    cfg.llm.context_lines = 3
+    cfg.output.wrap_line_chars = 0
+
+    cues = [
+        SubtitleCue(
+            index=i,
+            start=float(i),
+            end=float(i) + 0.8,
+            text=f"Utterance {i}",
+            speaker="S1" if i % 2 == 1 else "S2",
+        )
+        for i in range(1, 25)
+    ]
+
+    fake = FakeLlmClient()
+    translator = TwoPassTranslator(cfg, client=fake)
+    outcome = await translator.translate(cues, video_name="Dialogue.mkv", detected_language="en")
+
+    pass1_call = next(c for c in fake.calls if c["schema"] == "GlossaryResult")
+    assert "[1][S1] Utterance 1" in pass1_call["user"]
+    assert "[2][S2] Utterance 2" in pass1_call["user"]
+    assert "声纹说话人分析" in pass1_call["system"]
+
+    pass2_calls = [c for c in fake.calls if c["schema"] == "ChunkTranslationResult"]
+    chunk2 = next(c for c in pass2_calls if '"id": 21' in c["user"])
+    assert '"speaker": "S1"' in chunk2["user"]
+    assert "[20][S2] Utterance 20" in chunk2["user"]
+    assert "多说话人语气衔接" in chunk2["system"]
+
+    # Output cues preserve speaker tags cleanly
+    assert [c.speaker for c in outcome.cues[:4]] == ["S1", "S2", "S1", "S2"]
+
+    # Glossary S1/S2 extraction helper
+    g = GlossaryResult(
+        glossary=[
+            GlossaryEntry(source="S1", target="舰长万斯", category="character"),
+            GlossaryEntry(source="[s2]", target="博士", category="character"),
+            GlossaryEntry(source="Europa", target="木卫二", category="location"),
+        ]
+    )
+    assert extract_speaker_name_map(g) == {"S1": "舰长万斯", "S2": "博士"}

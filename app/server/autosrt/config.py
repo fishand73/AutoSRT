@@ -124,6 +124,11 @@ class AsrConfig(BaseModel):
     whisper_beam_size: int = Field(default=5, ge=1, le=10)
     whisper_vad_filter: bool = True
 
+    # Lightweight ONNX Speaker Diarization (3D-Speaker CAM++ via sherpa-onnx)
+    diarization_enabled: bool = False
+    diarization_max_speakers: int = Field(default=6, ge=2, le=12)
+    diarization_threshold: float = Field(default=0.52, ge=0.25, le=0.85)
+
     # N100 RAM conservation
     unload_model_after_idle_s: int = Field(default=300, ge=0, le=86400)
 
@@ -341,6 +346,7 @@ class OutputConfig(BaseModel):
     use_nfo_metadata: bool = True
     max_line_chars: int = Field(default=42, ge=16, le=120)
     wrap_line_chars: int = Field(default=22, ge=0, le=80)
+    speaker_display: Literal["none", "dash", "label"] = "none"
 
 
 class ScheduleConfig(BaseModel):
