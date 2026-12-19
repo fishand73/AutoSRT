@@ -124,6 +124,167 @@ function makeProviderId() {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function modelFingerprint(item) {
+  const keySig = item.api_key ? `new:${item.api_key.slice(0, 6)}:${item.api_key.length}` : item.has_api_key ? 'saved' : 'none';
+  return `${item.provider || 'openai_compatible'}|${(item.base_url || '').trim()}|${keySig}`;
+}
+
+function canAutoFetchModels(item) {
+  if (!item) return false;
+  const hasKey = Boolean((item.api_key || '').trim() || item.has_api_key);
+  if (item.provider === 'gemini') return hasKey;
+  const url = (item.base_url || '').trim();
+  if (!url) return false;
+  if (hasKey) return true;
+  return /127\.0\.0\.1|localhost|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\./i.test(url);
+}
+
+function buildFetchModelsPayload(item) {
+  return {
+    _label: item.name,
+    _fingerprint: modelFingerprint(item),
+    provider_id: item.id,
+    provider: item.provider,
+    api_key: (item.api_key || '').trim() || undefined,
+    base_url: (item.base_url || '').trim(),
+    request_timeout_s: Number(item.request_timeout_s || 120),
+  };
+}
+
+function renderModelOptionsHtml(models, filterText, preferredModel) {
+  const q = (filterText || '').trim().toLowerCase();
+  const filtered = q ? models.filter((m) => m.toLowerCase().includes(q)) : models;
+  if (!filtered.length) {
+    return '<option value="">无匹配模型，请修改筛选关键词</option>';
+  }
+  const selectedVal = filtered.includes(preferredModel) ? preferredModel : filtered[0];
+  return filtered
+    .map((m) => `<option value="${esc(m)}" ${m === selectedVal ? 'selected' : ''}>${esc(m)}</option>`)
+    .join('');
+}
+
+function renderModelPickerInner(p) {
+  const mState = store.providerModels?.[p.id] || { loading: false, models: [], error: '', filter: '' };
+  const models = Array.isArray(mState.models) ? mState.models : [];
+  const filterText = mState.filter || '';
+  const preferred = p.translate_model || p.glossary_model || '';
+
+  let statusHtml = '支持自动拉取上游可用模型列表（OpenAI 兼容 / 中转站 / Ollama / Gemini）';
+  if (mState.loading) {
+    statusHtml = '正在从上游接口拉取可用模型列表...';
+  } else if (mState.error) {
+    statusHtml = `<span style="color:var(--danger)">拉取失败：${esc(mState.error)}</span>`;
+  } else if (models.length > 0) {
+    statusHtml = `已拉取 <strong>${models.length}</strong> 个可用模型（可在下方筛选并一键填入，或直接在模型框联想输入）`;
+  }
+
+  return `
+    <div class="model-picker-head">
+      <div class="small muted" style="min-width:0;flex:1">${statusHtml}</div>
+      <button type="button" class="btn btn-sm btn-secondary" data-p-fetch-models="${esc(p.id)}" ${mState.loading ? 'disabled' : ''}>
+        ${mState.loading ? '拉取中...' : models.length ? '刷新模型列表' : '拉取模型列表'}
+      </button>
+    </div>
+    ${
+      models.length > 0
+        ? `
+          <div class="model-picker-controls">
+            <input type="search" class="model-filter-input" data-p-model-filter="${esc(p.id)}" value="${esc(filterText)}" placeholder="筛选模型（如 gpt / qwen / glm / doubao / deepseek）" />
+            <select class="model-select-input" data-p-model-select="${esc(p.id)}">
+              ${renderModelOptionsHtml(models, filterText, preferred)}
+            </select>
+            <div class="model-picker-btns">
+              <button type="button" class="btn btn-sm btn-primary" data-p-apply-model="${esc(p.id)}:both">填入全部</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-p-apply-model="${esc(p.id)}:pass1">仅 Pass 1</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-p-apply-model="${esc(p.id)}:pass2">仅 Pass 2</button>
+            </div>
+          </div>
+        `
+        : ''
+    }
+  `;
+}
+
+function bindModelPickerEvents(box, container, actions) {
+  if (!box) return;
+  const draft = store.llmDraft;
+  const pid = box.dataset.modelPickerId;
+  if (!draft || !pid) return;
+
+  box.querySelector('[data-p-fetch-models]')?.addEventListener('click', () => {
+    syncOpenProviderEditor(container);
+    const item = draft.providers.find((p) => p.id === pid);
+    if (!item) return;
+    actions.fetchLlmModels(pid, buildFetchModelsPayload(item), { silent: false });
+  });
+
+  const filterEl = box.querySelector('[data-p-model-filter]');
+  const selectEl = box.querySelector('[data-p-model-select]');
+  filterEl?.addEventListener('input', (e) => {
+    const q = e.target.value || '';
+    const mState = store.providerModels[pid];
+    if (!mState) return;
+    mState.filter = q;
+    const item = draft.providers.find((p) => p.id === pid);
+    if (selectEl) {
+      selectEl.innerHTML = renderModelOptionsHtml(
+        mState.models || [],
+        q,
+        item?.translate_model || item?.glossary_model || ''
+      );
+    }
+  });
+
+  box.querySelectorAll('[data-p-apply-model]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncOpenProviderEditor(container);
+      const [targetPid, scope] = btn.dataset.pApplyModel.split(':');
+      const chosen = box.querySelector(`[data-p-model-select="${targetPid}"]`)?.value?.trim();
+      if (!chosen) {
+        toast('请先在下拉框中选择一个模型', 'warn');
+        return;
+      }
+      const item = draft.providers.find((p) => p.id === targetPid);
+      if (!item) return;
+      const editor = container.querySelector(`.provider-editor[data-editor-id="${targetPid}"]`);
+      if (scope === 'both' || scope === 'pass1') {
+        item.glossary_model = chosen;
+        const p1Input = editor?.querySelector('[data-pfield="glossary_model"]');
+        if (p1Input) p1Input.value = chosen;
+      }
+      if (scope === 'both' || scope === 'pass2') {
+        item.translate_model = chosen;
+        const p2Input = editor?.querySelector('[data-pfield="translate_model"]');
+        if (p2Input) p2Input.value = chosen;
+      }
+      draft.dirty = true;
+      const scopeText = scope === 'both' ? 'Pass 1 与 Pass 2' : scope === 'pass1' ? 'Pass 1 建表模型' : 'Pass 2 翻译模型';
+      toast(`已将「${chosen}」填入 ${scopeText}，记得点击保存`, 'info');
+    });
+  });
+}
+
+let _lastSettingsActions = null;
+
+export function syncProviderModelPicker(container, pid) {
+  if (!container || !pid) return;
+  const draft = store.llmDraft;
+  const item = draft?.providers?.find((p) => p.id === pid);
+  if (!item) return;
+  const box = container.querySelector(`.model-picker-box[data-model-picker-id="${pid}"]`);
+  if (box) {
+    box.innerHTML = renderModelPickerInner(item);
+    if (_lastSettingsActions) {
+      bindModelPickerEvents(box, container, _lastSettingsActions);
+    }
+  }
+  const dl = container.querySelector(`#dl-models-${pid}`);
+  const models = store.providerModels?.[pid]?.models || [];
+  if (dl) {
+    dl.innerHTML = models.map((m) => `<option value="${esc(m)}"></option>`).join('');
+  }
+}
+
 function ensureLlmDraft(cfg) {
   if (store.llmDraft && Array.isArray(store.llmDraft.providers)) {
     return store.llmDraft;
@@ -194,6 +355,7 @@ function syncOpenProviderEditor(container) {
 }
 
 export function renderSettings(container, actions) {
+  _lastSettingsActions = actions;
   const cfg = store.settings;
   if (!cfg) {
     container.innerHTML = '<div class="empty-state">正在加载配置...</div>';
@@ -269,6 +431,10 @@ export function renderSettings(container, actions) {
       draft.dirty = true;
       store.editingProviderId = pid;
       renderSettings(container, actions);
+      const addedItem = draft.providers.find((p) => p.id === pid);
+      if (addedItem && canAutoFetchModels(addedItem)) {
+        actions.fetchLlmModels(pid, buildFetchModelsPayload(addedItem), { silent: true });
+      }
       toast(`已添加「${preset.name}」，请填写 API Key 后点击保存`, 'info');
     });
   });
@@ -278,8 +444,22 @@ export function renderSettings(container, actions) {
     btn.addEventListener('click', () => {
       syncOpenProviderEditor(container);
       const pid = btn.dataset.pEdit;
-      store.editingProviderId = store.editingProviderId === pid ? null : pid;
+      const nextEditing = store.editingProviderId === pid ? null : pid;
+      store.editingProviderId = nextEditing;
       renderSettings(container, actions);
+      if (nextEditing && draft) {
+        const item = draft.providers.find((p) => p.id === nextEditing);
+        const mState = store.providerModels?.[nextEditing];
+        const fp = item ? modelFingerprint(item) : '';
+        if (
+          item &&
+          canAutoFetchModels(item) &&
+          !mState?.loading &&
+          (!mState?.models?.length || mState.fingerprint !== fp)
+        ) {
+          actions.fetchLlmModels(nextEditing, buildFetchModelsPayload(item), { silent: true });
+        }
+      }
     });
   });
 
@@ -390,10 +570,29 @@ export function renderSettings(container, actions) {
   });
 
   container.querySelectorAll('[data-pfield]').forEach((el) => {
-    el.addEventListener('change', () => {
+    el.addEventListener('input', () => {
       syncOpenProviderEditor(container);
       if (draft) draft.dirty = true;
     });
+    el.addEventListener('change', () => {
+      syncOpenProviderEditor(container);
+      if (draft) draft.dirty = true;
+      const field = el.dataset.pfield;
+      if ((field === 'api_key' || field === 'base_url' || field === 'provider') && draft) {
+        const editor = el.closest('.provider-editor[data-editor-id]');
+        const pid = editor?.dataset?.editorId;
+        const item = draft.providers.find((p) => p.id === pid);
+        const mState = store.providerModels?.[pid];
+        const fp = item ? modelFingerprint(item) : '';
+        if (item && canAutoFetchModels(item) && !mState?.loading && mState?.fingerprint !== fp) {
+          actions.fetchLlmModels(pid, buildFetchModelsPayload(item), { silent: true });
+        }
+      }
+    });
+  });
+
+  container.querySelectorAll('.model-picker-box[data-model-picker-id]').forEach((box) => {
+    bindModelPickerEvents(box, container, actions);
   });
 
   container.querySelector('#btn-test-llm')?.addEventListener('click', () => {
@@ -691,13 +890,21 @@ function renderLlmTab(cfg, draft) {
                             <label>API Key</label>
                             <input type="password" data-pfield="api_key" value="${esc(p.api_key)}" placeholder="${p.has_api_key ? '留空保持当前已保存的 Key 不变，输入新值即覆盖' : '粘贴此 Provider 的 API Key（本地 Ollama 可留空）'}" autocomplete="new-password" />
                           </div>
+                          <div class="form-field full">
+                            <div class="model-picker-box" data-model-picker-id="${esc(p.id)}">
+                              ${renderModelPickerInner(p)}
+                            </div>
+                            <datalist id="dl-models-${esc(p.id)}">
+                              ${(store.providerModels?.[p.id]?.models || []).map((m) => `<option value="${esc(m)}"></option>`).join('')}
+                            </datalist>
+                          </div>
                           <div class="form-field">
                             <label>Pass 1 全局建表模型</label>
-                            <input type="text" data-pfield="glossary_model" value="${esc(p.glossary_model)}" placeholder="例如 glm-4.7-flash / Qwen/Qwen3.5-27B" />
+                            <input type="text" data-pfield="glossary_model" list="dl-models-${esc(p.id)}" value="${esc(p.glossary_model)}" placeholder="例如 glm-4.7-flash / Qwen/Qwen3.5-27B" />
                           </div>
                           <div class="form-field">
                             <label>Pass 2 分块翻译模型</label>
-                            <input type="text" data-pfield="translate_model" value="${esc(p.translate_model)}" placeholder="可与 Pass 1 相同，或换用更轻快的模型" />
+                            <input type="text" data-pfield="translate_model" list="dl-models-${esc(p.id)}" value="${esc(p.translate_model)}" placeholder="可与 Pass 1 相同，或换用更轻快的模型" />
                           </div>
                           <div class="form-field">
                             <label>此源并发数（Pass 2）</label>

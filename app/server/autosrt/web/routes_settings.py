@@ -30,6 +30,50 @@ class LlmTestRequest(BaseModel):
     disable_thinking: bool | None = None
 
 
+class LlmModelsRequest(BaseModel):
+    provider_id: str | None = None
+    provider: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    request_timeout_s: int | None = None
+
+
+def _resolve_ephemeral_llm_config(
+    cfg: Any,
+    *,
+    provider_id: str | None = None,
+    provider: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    translate_model: str | None = None,
+    request_timeout_s: int | None = None,
+    disable_thinking: bool | None = None,
+) -> tuple[LlmConfig, str]:
+    cfg.llm.ensure_providers_normalized()
+    profile = cfg.llm.get_provider(provider_id) if provider_id else cfg.llm.get_active_provider()
+    base_llm = profile.to_llm_config(cfg.llm) if profile is not None else cfg.llm
+    merged_llm = base_llm.model_dump(mode="json")
+    profile_name = profile.name if profile is not None else ""
+
+    if provider:
+        merged_llm["provider"] = provider
+    if api_key:
+        merged_llm["api_key"] = api_key
+    elif provider_id and profile is None:
+        # Unsaved brand-new provider without an existing saved key
+        merged_llm["api_key"] = ""
+    if base_url is not None:
+        merged_llm["base_url"] = base_url
+    if translate_model:
+        merged_llm["translate_model"] = translate_model
+    if request_timeout_s:
+        merged_llm["request_timeout_s"] = request_timeout_s
+    if disable_thinking is not None:
+        merged_llm["disable_thinking"] = disable_thinking
+
+    return LlmConfig.model_validate(merged_llm), profile_name
+
+
 @router.get("/settings")
 async def get_settings(request: Request) -> dict[str, Any]:
     svc = _get_services(request)
@@ -58,36 +102,47 @@ async def update_settings(request: Request, patch: dict[str, Any]) -> dict[str, 
 async def test_llm_connection(request: Request, body: LlmTestRequest) -> dict[str, Any]:
     svc = _get_services(request)
     cfg = svc.config_manager.get()
-    cfg.llm.ensure_providers_normalized()
-
-    profile = cfg.llm.get_provider(body.provider_id) if body.provider_id else cfg.llm.get_active_provider()
-    base_llm = profile.to_llm_config(cfg.llm) if profile is not None else cfg.llm
-    merged_llm = base_llm.model_dump(mode="json")
-    profile_name = profile.name if profile is not None else ""
-
-    if body.provider:
-        merged_llm["provider"] = body.provider
-    if body.api_key:
-        merged_llm["api_key"] = body.api_key
-    elif body.provider_id and profile is None:
-        # Testing a brand-new unsaved provider without an existing saved key
-        merged_llm["api_key"] = ""
-    if body.base_url is not None:
-        merged_llm["base_url"] = body.base_url
-    if body.translate_model:
-        merged_llm["translate_model"] = body.translate_model
-    if body.request_timeout_s:
-        merged_llm["request_timeout_s"] = body.request_timeout_s
-    if body.disable_thinking is not None:
-        merged_llm["disable_thinking"] = body.disable_thinking
-
-    test_cfg = LlmConfig.model_validate(merged_llm)
+    test_cfg, profile_name = _resolve_ephemeral_llm_config(
+        cfg,
+        provider_id=body.provider_id,
+        provider=body.provider,
+        api_key=body.api_key,
+        base_url=body.base_url,
+        translate_model=body.translate_model,
+        request_timeout_s=body.request_timeout_s,
+        disable_thinking=body.disable_thinking,
+    )
     client = LlmClient(test_cfg, cfg.network)
     try:
         res = await client.test_connection()
         if profile_name:
             res["provider_name"] = profile_name
         return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/settings/list-models")
+async def list_llm_provider_models(request: Request, body: LlmModelsRequest) -> dict[str, Any]:
+    svc = _get_services(request)
+    cfg = svc.config_manager.get()
+    test_cfg, profile_name = _resolve_ephemeral_llm_config(
+        cfg,
+        provider_id=body.provider_id,
+        provider=body.provider,
+        api_key=body.api_key,
+        base_url=body.base_url,
+        request_timeout_s=body.request_timeout_s,
+    )
+    client = LlmClient(test_cfg, cfg.network)
+    try:
+        models = await client.list_models()
+        return {
+            "models": models,
+            "count": len(models),
+            "provider": test_cfg.provider,
+            "provider_name": profile_name,
+        }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

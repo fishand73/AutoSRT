@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.4.2 (2026-12-19) — 支持自动拉取上游 LLM 模型列表与快捷筛选填入
+
+### 新增特性
+- **上游可用模型列表自动拉取（`POST /api/settings/list-models`）**：
+  - 兼容所有 OpenAI 协议接口与中转网关（`GET /models`，自动复用已保存或新输入的 API Key）、本地 Ollama（支持 `/v1/models` 及 `/api/tags` 回退）以及 Google Gemini 官方接口。
+  - 在「系统设置 → 两段式 AI 翻译」展开任意已配 Key 的 Provider 卡片、或粘贴新 API Key / 修改 Base URL 后，**静默自动拉取**可用模型列表；同时提供显式「拉取 / 刷新模型列表」按钮。
+  - 新增**筛选 + 下拉快捷选用栏**（一键填入 Pass 1 + Pass 2 / 仅 Pass 1 / 仅 Pass 2）以及输入框原生 `<datalist>` 联想补全，同时保留任意手工输入模型 ID 的灵活性，桌面与手机端均流畅适配。
+
 ## v1.4.1 (2026-12-19) — 兼容不支持 temperature 参数的模型（如 GPT-5 / o3 / 推理模型中转）
 
 ### 修复

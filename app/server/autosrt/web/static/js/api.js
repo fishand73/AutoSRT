@@ -66,6 +66,7 @@ export const api = {
   getSettings: () => request('/api/settings'),
   updateSettings: (patch) => request('/api/settings', { method: 'PUT', body: patch }),
   testLlm: (payload) => request('/api/settings/test-llm', { method: 'POST', body: payload }),
+  fetchLlmModels: (payload) => request('/api/settings/list-models', { method: 'POST', body: payload }),
 
   inspectLibrary: (directory, runFfprobe = false) =>
     request(`/api/libraries/inspect?directory=${encodeURIComponent(directory)}&run_ffprobe=${runFfprobe ? 'true' : 'false'}`),

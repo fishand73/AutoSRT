@@ -126,6 +126,40 @@ def _is_rate_limit_error(exc: Exception) -> bool:
     )
 
 
+def extract_model_ids(payload: Any) -> list[str]:
+    """Parse model IDs from OpenAI /models, Ollama /api/tags, or list responses."""
+    raw_list: Any = []
+    if isinstance(payload, dict):
+        if isinstance(payload.get("data"), list):
+            raw_list = payload["data"]
+        elif isinstance(payload.get("models"), list):
+            raw_list = payload["models"]
+    elif isinstance(payload, list):
+        raw_list = payload
+
+    seen: set[str] = set()
+    for entry in raw_list or []:
+        mid = ""
+        if isinstance(entry, str):
+            mid = entry.strip()
+        elif isinstance(entry, dict):
+            mid = str(entry.get("id") or entry.get("name") or entry.get("model") or "").strip()
+        if mid.startswith("models/"):
+            mid = mid[len("models/") :]
+        if mid:
+            seen.add(mid)
+    return sorted(seen, key=lambda s: s.lower())
+
+
+def _build_openai_models_url(base_url: str) -> str:
+    base = (base_url.strip() or "https://api.deepseek.com/v1").rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base[: -len("/chat/completions")] + "/models"
+    if base.endswith("/models"):
+        return base
+    return f"{base}/models"
+
+
 @dataclass
 class LlmResponse:
     raw_text: str
@@ -488,6 +522,101 @@ class LlmClient:
             model=model,
             latency_ms=elapsed_ms,
         )
+
+    async def list_models(self) -> list[str]:
+        """Fetch available model IDs from the configured Gemini or OpenAI-compatible endpoint."""
+        self._validate_ready()
+        if self.cfg.provider == "gemini":
+            return await self._list_gemini_models()
+        return await self._list_openai_compatible_models()
+
+    async def _list_gemini_models(self) -> list[str]:
+        try:
+            from google import genai  # type: ignore
+        except ImportError as exc:
+            raise LlmClientError(
+                "未安装 google-genai>=3.5.0 SDK，请执行 pip install -U google-genai"
+            ) from exc
+
+        def _sync_list() -> list[str]:
+            http_options: dict[str, Any] = {}
+            if self.cfg.base_url.strip():
+                http_options["base_url"] = self.cfg.base_url.strip().rstrip("/")
+            if self.network_cfg.http_proxy.strip():
+                http_options["client_args"] = {"proxy": self.network_cfg.http_proxy.strip()}
+
+            client = genai.Client(
+                api_key=self.cfg.api_key.strip(),
+                http_options=http_options or None,
+            )
+            try:
+                all_names: list[str] = []
+                filtered: list[str] = []
+                skip_tokens = (
+                    "embedding",
+                    "aqa",
+                    "imagen",
+                    "veo",
+                    "lyria",
+                    "tts",
+                    "bison",
+                    "gecko",
+                    "chirp",
+                    "transcribe",
+                    "live",
+                    "native-audio",
+                )
+                for m in client.models.list():
+                    name = str(getattr(m, "name", "") or "").strip()
+                    if name.startswith("models/"):
+                        name = name[len("models/") :]
+                    if not name:
+                        continue
+                    all_names.append(name)
+                    low = name.lower()
+                    if low.startswith(DEPRECATED_GEMINI_PREFIXES):
+                        continue
+                    if any(tok in low for tok in skip_tokens):
+                        continue
+                    filtered.append(name)
+                result = filtered or all_names
+                return sorted(set(result), key=lambda s: s.lower())
+            finally:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        return await asyncio.to_thread(_sync_list)
+
+    async def _list_openai_compatible_models(self) -> list[str]:
+        base = (self.cfg.base_url.strip() or "https://api.deepseek.com/v1").rstrip("/")
+        models_url = _build_openai_models_url(base)
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if self.cfg.api_key.strip():
+            headers["Authorization"] = f"Bearer {self.cfg.api_key.strip()}"
+
+        proxy = self.network_cfg.http_proxy.strip() or None
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=15.0, read=25.0, write=15.0, pool=15.0),
+            proxy=proxy,
+        ) as client:
+            resp = await client.get(models_url, headers=headers)
+            if resp.status_code == 404 and base.endswith("/v1"):
+                # Fallback for older Ollama servers exposing /api/tags instead of /v1/models
+                ollama_resp = await client.get(base[:-3] + "/api/tags", headers=headers)
+                if ollama_resp.status_code < 400:
+                    resp = ollama_resp
+
+            if resp.status_code >= 400:
+                raise LlmClientError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+
+            try:
+                data = resp.json()
+            except Exception as exc:
+                raise LlmClientError(f"上游返回的模型列表不是合法 JSON: {resp.text[:200]}") from exc
+
+        return extract_model_ids(data)
 
     async def test_connection(self) -> dict[str, Any]:
         """Verify credentials, endpoint reachability, and JSON output reliability."""

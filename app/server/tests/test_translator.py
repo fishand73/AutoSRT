@@ -9,6 +9,7 @@ from autosrt.config import AppConfig, LlmProviderProfile
 from autosrt.media.srt import SubtitleCue
 from autosrt.translator.llm_client import (
     _UNSUPPORTED_PARAMS_CACHE,
+    _build_openai_models_url,
     LlmAuthOrQuotaError,
     LlmClient,
     LlmContentFilterError,
@@ -18,6 +19,7 @@ from autosrt.translator.llm_client import (
     SharedProviderPool,
     build_disable_thinking_patch,
     extract_json_text,
+    extract_model_ids,
     normalize_gemini_model,
 )
 from autosrt.translator.pipeline import TwoPassTranslator
@@ -457,3 +459,69 @@ async def test_openai_compatible_drops_unsupported_temperature_and_caches(monkey
     assert len(seen_payloads) == 4
     assert "temperature" not in seen_payloads[3]
     assert "response_format" not in seen_payloads[3]
+
+
+@pytest.mark.asyncio
+async def test_list_models_openai_compatible_and_ollama_fallback(monkeypatch):
+    assert _build_openai_models_url("https://api.deepseek.com/v1") == "https://api.deepseek.com/v1/models"
+    assert (
+        _build_openai_models_url("https://relay.example.com/v1/chat/completions")
+        == "https://relay.example.com/v1/models"
+    )
+    assert extract_model_ids({"data": [{"id": "gpt-5-mini"}, {"id": "deepseek-flash"}, {"id": "gpt-5-mini"}]}) == [
+        "deepseek-flash",
+        "gpt-5-mini",
+    ]
+    assert extract_model_ids({"models": [{"name": "models/gemini-4-hydrogen"}, {"name": "qwen2.5:14b"}]}) == [
+        "gemini-4-hydrogen",
+        "qwen2.5:14b",
+    ]
+
+    requested_urls: list[str] = []
+
+    class _FakeGetClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url, headers=None):
+            requested_urls.append(url)
+            req = httpx.Request("GET", url)
+            if url == "https://relay.example.com/v1/models":
+                assert headers and headers.get("Authorization") == "Bearer sk-demo"
+                return httpx.Response(
+                    200,
+                    request=req,
+                    json={"data": [{"id": "glm-4.7-flash"}, {"id": "doubao-seed-2.0-mini"}]},
+                )
+            if url == "http://127.0.0.1:11434/v1/models":
+                return httpx.Response(404, request=req, text="not found")
+            if url == "http://127.0.0.1:11434/api/tags":
+                return httpx.Response(
+                    200,
+                    request=req,
+                    json={"models": [{"name": "qwen2.5:14b"}, {"name": "qwen3:8b"}]},
+                )
+            return httpx.Response(404, request=req, text="unexpected")
+
+    monkeypatch.setattr("autosrt.translator.llm_client.httpx.AsyncClient", _FakeGetClient)
+
+    cfg = AppConfig()
+    cfg.llm.provider = "openai_compatible"
+    cfg.llm.base_url = "https://relay.example.com/v1/chat/completions"
+    cfg.llm.api_key = "sk-demo"
+    models = await LlmClient(cfg.llm, cfg.network).list_models()
+    assert models == ["doubao-seed-2.0-mini", "glm-4.7-flash"]
+
+    cfg_ollama = AppConfig()
+    cfg_ollama.llm.provider = "openai_compatible"
+    cfg_ollama.llm.base_url = "http://127.0.0.1:11434/v1"
+    cfg_ollama.llm.api_key = ""
+    ollama_models = await LlmClient(cfg_ollama.llm, cfg_ollama.network).list_models()
+    assert ollama_models == ["qwen2.5:14b", "qwen3:8b"]
+    assert "http://127.0.0.1:11434/api/tags" in requested_urls

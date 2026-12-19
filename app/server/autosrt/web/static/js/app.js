@@ -3,7 +3,7 @@ import { esc, fmtBytes, fmtSrtTime, isRunningStatus, statusMeta, store, toast } 
 import { renderDashboard } from './views/dashboard.js';
 import { renderLibraries } from './views/libraries.js';
 import { renderModels } from './views/models.js';
-import { renderSettings } from './views/settings.js';
+import { renderSettings, syncProviderModelPicker } from './views/settings.js';
 import { renderTasks } from './views/tasks.js';
 
 const PAGE_META = {
@@ -279,6 +279,58 @@ const actions = {
       toast(`连接成功！${who} (${res.model}) · 延迟 ${res.latency_ms}ms · 回复：${res.reply}`, 'success');
     } catch (err) {
       toast(`连通性测试失败: ${err.message}`, 'error');
+    }
+  },
+
+  async fetchLlmModels(providerId, payload, { silent = false } = {}) {
+    if (!providerId) return;
+    const prev = store.providerModels[providerId] || { models: [], filter: '' };
+    const fp = payload?._fingerprint || '';
+    store.providerModels[providerId] = {
+      ...prev,
+      loading: true,
+      error: '',
+      fingerprint: fp,
+    };
+    const root = document.getElementById('view-container');
+    if (store.route === 'settings' && root) {
+      syncProviderModelPicker(root, providerId);
+    }
+
+    try {
+      const body = { ...payload };
+      delete body._label;
+      delete body._fingerprint;
+      const res = await api.fetchLlmModels(body);
+      const list = Array.isArray(res?.models) ? res.models : [];
+      store.providerModels[providerId] = {
+        ...store.providerModels[providerId],
+        loading: false,
+        models: list,
+        error: '',
+        fingerprint: fp,
+      };
+      if (!silent) {
+        if (list.length > 0) {
+          toast(`已拉取 ${list.length} 个可用模型`, 'success');
+        } else {
+          toast('接口连通，但返回的模型列表为空，请手动输入模型 ID', 'warn');
+        }
+      }
+    } catch (err) {
+      store.providerModels[providerId] = {
+        ...store.providerModels[providerId],
+        loading: false,
+        error: err.message || '请求失败',
+        fingerprint: '',
+      };
+      if (!silent) {
+        toast(`拉取模型列表失败: ${err.message}`, 'error');
+      }
+    } finally {
+      if (store.route === 'settings' && root) {
+        syncProviderModelPicker(root, providerId);
+      }
     }
   },
 

@@ -14,6 +14,7 @@ export const store = {
   settingsTab: 'asr',
   llmDraft: null,
   editingProviderId: null,
+  providerModels: {},
   activeDrawerTaskId: null,
   activeDrawerTab: 'logs',
   drawerDetail: null,
