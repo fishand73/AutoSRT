@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.4.1 (2026-12-19) — 兼容不支持 temperature 参数的模型（如 GPT-5 / o3 / 推理模型中转）
+
+### 修复
+- **OpenAI 兼容接口 `temperature` 参数自动降级与记忆缓存**：当上游模型或中转网关返回 HTTP 400（如 `Unsupported parameter: 'temperature' is not supported with this model`）时，自动剥离 `temperature` 并即时重试（同时支持与 `response_format`、`thinking` 链式降级），并按 `(base_url, model)` 缓存结果，使连通性测试与后续全部分块翻译不再重复触发 400。
+
 ## v1.4.0 (2026-12-18) — 轻量级 ONNX 声纹说话人分离（3D-Speaker CAM++）与界面精简
 
 ### 新增特性

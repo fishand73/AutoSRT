@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import httpx
 import pytest
 
 from autosrt.config import AppConfig, LlmProviderProfile
 from autosrt.media.srt import SubtitleCue
 from autosrt.translator.llm_client import (
+    _UNSUPPORTED_PARAMS_CACHE,
     LlmAuthOrQuotaError,
     LlmClient,
     LlmContentFilterError,
@@ -379,3 +381,79 @@ async def test_two_pass_translation_injects_speaker_tags_into_prompts():
         ]
     )
     assert extract_speaker_name_map(g) == {"S1": "舰长万斯", "S2": "博士"}
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_drops_unsupported_temperature_and_caches(monkeypatch):
+    _UNSUPPORTED_PARAMS_CACHE.clear()
+    seen_payloads: list[dict] = []
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            payload = dict(json or {})
+            seen_payloads.append(payload)
+            req = httpx.Request("POST", url)
+            if "temperature" in payload:
+                return httpx.Response(
+                    400,
+                    request=req,
+                    text='{"error":{"message":"Unsupported parameter: \'temperature\' is not supported with this model."}}',
+                )
+            if "response_format" in payload:
+                return httpx.Response(
+                    400,
+                    request=req,
+                    text='{"error":{"message":"response_format is not supported"}}',
+                )
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [{"message": {"content": '{"translations":[{"id":1,"text":"你好"}]}'}}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 6},
+                },
+            )
+
+    monkeypatch.setattr("autosrt.translator.llm_client.httpx.AsyncClient", _FakeAsyncClient)
+
+    cfg = AppConfig()
+    cfg.llm.provider = "openai_compatible"
+    cfg.llm.base_url = "https://relay.example.com/v1"
+    cfg.llm.api_key = "sk-test"
+    client = LlmClient(cfg.llm, cfg.network)
+
+    # First call: 400 on temperature -> 400 on response_format -> 200 success
+    parsed1, _ = await client.complete_json(
+        model="gpt-5-mini",
+        system_prompt="sys",
+        user_prompt="usr",
+        schema_model=ChunkTranslationResult,
+        temperature=0.25,
+    )
+    assert parsed1.translations[0].text == "你好"
+    assert len(seen_payloads) == 3
+    assert "temperature" in seen_payloads[0]
+    assert "temperature" not in seen_payloads[1]
+    assert "response_format" not in seen_payloads[2]
+
+    # Second call to same (base, model): skips both unsupported fields immediately (1 HTTP request)
+    parsed2, _ = await client.complete_json(
+        model="gpt-5-mini",
+        system_prompt="sys",
+        user_prompt="usr",
+        schema_model=ChunkTranslationResult,
+        temperature=0.25,
+    )
+    assert parsed2.translations[0].text == "你好"
+    assert len(seen_payloads) == 4
+    assert "temperature" not in seen_payloads[3]
+    assert "response_format" not in seen_payloads[3]

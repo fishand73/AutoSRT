@@ -21,6 +21,8 @@ T = TypeVar("T", bound=BaseModel)
 DEPRECATED_GEMINI_PREFIXES = ("gemini-1.5", "gemini-2.0", "gemini-2.5")
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+# Process-wide cache of optional parameters rejected with HTTP 400 by specific (base_url, model) pairs
+_UNSUPPORTED_PARAMS_CACHE: dict[tuple[str, str], set[str]] = {}
 
 
 class LlmClientError(RuntimeError):
@@ -377,18 +379,29 @@ class LlmClient:
 
         payload: dict[str, Any] = {
             "model": model,
-            "temperature": float(temperature),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            "response_format": {"type": "json_object"},
         }
+        cache_key = (base.lower(), (model or "").strip().lower())
+        known_unsupported = _UNSUPPORTED_PARAMS_CACHE.get(cache_key, set())
+        if "temperature" not in known_unsupported:
+            payload["temperature"] = float(temperature)
+        if "response_format" not in known_unsupported:
+            payload["response_format"] = {"type": "json_object"}
         thinking_patch = (
-            build_disable_thinking_patch(base, model) if self.cfg.disable_thinking else {}
+            build_disable_thinking_patch(base, model)
+            if (self.cfg.disable_thinking and "thinking" not in known_unsupported)
+            else {}
         )
         if thinking_patch:
             payload.update(thinking_patch)
+
+        def _remember_unsupported(param_name: str) -> None:
+            if len(_UNSUPPORTED_PARAMS_CACHE) >= 256 and cache_key not in _UNSUPPORTED_PARAMS_CACHE:
+                _UNSUPPORTED_PARAMS_CACHE.clear()
+            _UNSUPPORTED_PARAMS_CACHE.setdefault(cache_key, set()).add(param_name)
 
         proxy = self.network_cfg.http_proxy.strip() or None
         t0 = time.perf_counter()
@@ -402,20 +415,33 @@ class LlmClient:
             proxy=proxy,
         ) as client:
             resp = await client.post(url, headers=headers, json=payload)
-            # Graceful 400 fallback for optional fields (thinking / response_format)
-            for _ in range(2):
+            # Graceful 400 fallback for optional fields (temperature / response_format / thinking)
+            for _ in range(3):
                 if resp.status_code != 400:
                     break
                 body_low = resp.text.lower()
                 changed = False
-                if ("thinking" in payload or "enable_thinking" in payload) and any(
-                    tok in body_low for tok in ("thinking", "enable_thinking", "extra", "unknown", "unsupported", "invalid")
-                ):
-                    payload.pop("thinking", None)
-                    payload.pop("enable_thinking", None)
+                if "temperature" in payload and "temperature" in body_low:
+                    payload.pop("temperature", None)
+                    _remember_unsupported("temperature")
                     changed = True
                 if "response_format" in payload and "response_format" in body_low:
                     payload.pop("response_format", None)
+                    _remember_unsupported("response_format")
+                    changed = True
+                if ("thinking" in payload or "enable_thinking" in payload) and (
+                    any(tok in body_low for tok in ("thinking", "enable_thinking"))
+                    or (
+                        not changed
+                        and any(
+                            tok in body_low
+                            for tok in ("extra", "unknown", "unsupported", "invalid", "unrecognized")
+                        )
+                    )
+                ):
+                    payload.pop("thinking", None)
+                    payload.pop("enable_thinking", None)
+                    _remember_unsupported("thinking")
                     changed = True
                 if not changed:
                     break
