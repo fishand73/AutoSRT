@@ -20,6 +20,7 @@ from autosrt.translator.llm_client import (
     build_disable_thinking_patch,
     extract_json_text,
     extract_model_ids,
+    model_omits_temperature,
     normalize_gemini_model,
 )
 from autosrt.translator.pipeline import TwoPassTranslator
@@ -388,6 +389,11 @@ async def test_two_pass_translation_injects_speaker_tags_into_prompts():
 @pytest.mark.asyncio
 async def test_openai_compatible_drops_unsupported_temperature_and_caches(monkeypatch):
     _UNSUPPORTED_PARAMS_CACHE.clear()
+    assert model_omits_temperature("gpt-5-mini") is True
+    assert model_omits_temperature("openai/gpt-5.3-codex") is True
+    assert model_omits_temperature("o3-mini") is True
+    assert model_omits_temperature("deepseek-flash") is False
+
     seen_payloads: list[dict] = []
 
     class _FakeAsyncClient:
@@ -405,10 +411,11 @@ async def test_openai_compatible_drops_unsupported_temperature_and_caches(monkey
             seen_payloads.append(payload)
             req = httpx.Request("POST", url)
             if "temperature" in payload:
+                # Simulate Chinese relay gateway wrapping upstream 400 inside HTTP 502!
                 return httpx.Response(
-                    400,
+                    502,
                     request=req,
-                    text='{"error":{"message":"Unsupported parameter: \'temperature\' is not supported with this model."}}',
+                    text='{"error":{"message":"上游返回 400: Unsupported parameter: \'temperature\' is not supported with this model."}}',
                 )
             if "response_format" in payload:
                 return httpx.Response(
@@ -433,9 +440,9 @@ async def test_openai_compatible_drops_unsupported_temperature_and_caches(monkey
     cfg.llm.api_key = "sk-test"
     client = LlmClient(cfg.llm, cfg.network)
 
-    # First call: 400 on temperature -> 400 on response_format -> 200 success
+    # 1. Custom alias model: HTTP 502 relay-wrapped 400 on temperature -> HTTP 400 on response_format -> 200 success
     parsed1, _ = await client.complete_json(
-        model="gpt-5-mini",
+        model="custom-relay-model",
         system_prompt="sys",
         user_prompt="usr",
         schema_model=ChunkTranslationResult,
@@ -447,9 +454,9 @@ async def test_openai_compatible_drops_unsupported_temperature_and_caches(monkey
     assert "temperature" not in seen_payloads[1]
     assert "response_format" not in seen_payloads[2]
 
-    # Second call to same (base, model): skips both unsupported fields immediately (1 HTTP request)
+    # 2. Second call to same (base, model): skips both unsupported fields immediately (1 HTTP request)
     parsed2, _ = await client.complete_json(
-        model="gpt-5-mini",
+        model="custom-relay-model",
         system_prompt="sys",
         user_prompt="usr",
         schema_model=ChunkTranslationResult,
@@ -459,6 +466,18 @@ async def test_openai_compatible_drops_unsupported_temperature_and_caches(monkey
     assert len(seen_payloads) == 4
     assert "temperature" not in seen_payloads[3]
     assert "response_format" not in seen_payloads[3]
+
+    # 3. Known GPT-5 model omits temperature proactively on the very first request
+    seen_payloads.clear()
+    parsed3, _ = await client.complete_json(
+        model="gpt-5-mini",
+        system_prompt="sys",
+        user_prompt="usr",
+        schema_model=ChunkTranslationResult,
+        temperature=0.25,
+    )
+    assert parsed3.translations[0].text == "你好"
+    assert "temperature" not in seen_payloads[0]
 
 
 @pytest.mark.asyncio

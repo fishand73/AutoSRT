@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.3 (2026-12-19) — 修复中转网关以 HTTP 500/502 包装上游 400 时 temperature 未降级的问题
+
+### 修复
+- **兼容中转网关包装的非 400 状态码**：部分中转站（如 OneAPI / NewAPI / 各类 2API）在收到上游 400（`上游返回 400: Unsupported parameter: 'temperature' is not supported with this model.`）后会以 **HTTP 500 / 502 / 422** 或 HTTP 200 错误 JSON 返回给客户端；现已放开降级判定覆盖全部非 401/402/403/429 错误响应并自动剥离与缓存 `temperature` / `response_format` / `thinking`。
+- **已知推理模型主动免发 `temperature`**：对 `gpt-5*`、`o1*`、`o3*`、`o4*`、`*codex*`、`deepseek-reasoner` 等模型首次请求即直接省略 `temperature`，零额外失败往返。
+
 ## v1.4.2 (2026-12-19) — 支持自动拉取上游 LLM 模型列表与快捷筛选填入
 
 ### 新增特性

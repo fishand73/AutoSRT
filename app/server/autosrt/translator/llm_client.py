@@ -69,6 +69,18 @@ def build_disable_thinking_patch(base_url: str, model: str) -> dict[str, Any]:
     return {}
 
 
+def model_omits_temperature(model: str) -> bool:
+    """Return True for models known to reject custom temperature values (OpenAI GPT-5 / o1 / o3 / o4 / Codex)."""
+    m = (model or "").strip().lower()
+    if "/" in m:
+        m = m.rsplit("/", 1)[-1]
+    return (
+        m in ("o1", "o3", "o4")
+        or m.startswith(("o1-", "o3-", "o4-", "gpt-5", "codex-", "deepseek-reasoner"))
+        or "codex" in m
+    )
+
+
 def _parse_retry_after(header_val: str | None) -> float | None:
     if not header_val:
         return None
@@ -420,7 +432,7 @@ class LlmClient:
         }
         cache_key = (base.lower(), (model or "").strip().lower())
         known_unsupported = _UNSUPPORTED_PARAMS_CACHE.get(cache_key, set())
-        if "temperature" not in known_unsupported:
+        if "temperature" not in known_unsupported and not model_omits_temperature(model):
             payload["temperature"] = float(temperature)
         if "response_format" not in known_unsupported:
             payload["response_format"] = {"type": "json_object"}
@@ -449,29 +461,55 @@ class LlmClient:
             proxy=proxy,
         ) as client:
             resp = await client.post(url, headers=headers, json=payload)
-            # Graceful 400 fallback for optional fields (temperature / response_format / thinking)
+            # Graceful fallback for optional fields (temperature / response_format / thinking).
+            # Handles direct HTTP 400/422 AND relay gateways (NewAPI/OneAPI/etc.) that wrap
+            # upstream 400 errors ("上游返回 400: Unsupported parameter: 'temperature'...") inside HTTP 500/502 or 200 error JSON.
             for _ in range(3):
-                if resp.status_code != 400:
-                    break
                 body_low = resp.text.lower()
+                is_error_resp = resp.status_code >= 400 or (
+                    resp.status_code == 200 and '"error"' in body_low and '"choices"' not in body_low
+                )
+                if not is_error_resp or resp.status_code in (401, 402, 403, 429):
+                    break
+
+                param_err_hint = any(
+                    tok in body_low
+                    for tok in (
+                        "unsupported",
+                        "not supported",
+                        "does not support",
+                        "invalid",
+                        "unknown",
+                        "unrecognized",
+                        "extra",
+                        "only the default",
+                        "cannot be used",
+                        "not allowed",
+                        "不支持",
+                        "无效",
+                        "非法",
+                    )
+                )
                 changed = False
-                if "temperature" in payload and "temperature" in body_low:
+                if (
+                    "temperature" in payload
+                    and "temperature" in body_low
+                    and (resp.status_code in (400, 422) or param_err_hint)
+                ):
                     payload.pop("temperature", None)
                     _remember_unsupported("temperature")
                     changed = True
-                if "response_format" in payload and "response_format" in body_low:
+                if (
+                    "response_format" in payload
+                    and "response_format" in body_low
+                    and (resp.status_code in (400, 422) or param_err_hint)
+                ):
                     payload.pop("response_format", None)
                     _remember_unsupported("response_format")
                     changed = True
                 if ("thinking" in payload or "enable_thinking" in payload) and (
                     any(tok in body_low for tok in ("thinking", "enable_thinking"))
-                    or (
-                        not changed
-                        and any(
-                            tok in body_low
-                            for tok in ("extra", "unknown", "unsupported", "invalid", "unrecognized")
-                        )
-                    )
+                    or (resp.status_code in (400, 422) and not changed and param_err_hint)
                 ):
                     payload.pop("thinking", None)
                     payload.pop("enable_thinking", None)
